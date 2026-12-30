@@ -136,6 +136,21 @@ export const BUILTINS = {
     return { op: 'mk', args: [c.fld(r, 0), g], t: st, own: heap(st), fx: 1 };
   } },
 };
+// Apply a function to every f32 inside matching values, whatever structs and lists they are made of.
+const leafwise = (leaf, count, extra) => ({ mut: true, go(c, a, tok) {
+  const es = a.map((x) => (x.mut ? { ...c.mutPlace(x.e), mutArg: true } : c.borrow(c.dflt(get(c, x))))); const mod = es.map((e) => (e.mutArg ? 'mut' : 'val')); const vals = es.slice(0, count), ex = es.slice(count);
+  const go = (c, vs, xs) => {
+    const t = vs[0].t; const has = (t) => t === T.f32 || (isArr(t) && has(t.el)) || (t.k === 'struct' && t.fields.some((f) => has(f.t))); if (!has(t)) return;
+    if (t === T.f32) { c.emit({ op: 'ex', e: c.callStd(leaf, [...vs, ...xs], tok) }); return; }
+    const f = c.ck.synth(`${leaf} ${t.key}`, [...vs.map((v, i) => ['p' + i, t, mod[i]]), ...xs.map((x, i) => ['x' + i, x.t])], T.void, (c, ...ps) => {
+      const qs = ps.slice(0, count), zs = ps.slice(count); if (t.k === 'struct') { t.fields.forEach((_, i) => go(c, qs.map((q) => c.fld(q, i)), zs)); return; }
+      const n = c.spill({ ...c.intr('len', [qs[0]], T.i32), stable: false }); const i = c.local('i', T.i32); const r = c.arm(() => { go(c, qs.map((q, k) => ({ op: 'idx', a: q, i: { ...c.loc(i), stable: true }, t: t.el, place: true, root: q.root, safe: k === 0, fx: 0, tok })), zs); }); c.closeArm(r); c.emit({ op: 'for', l: i, a: K(0n, T.i32), b: n, incl: false, body: r.blk });
+    });
+    c.emit({ op: 'ex', e: c.call(f, [...vs, ...xs], tok) });
+  };
+  go(c, vals, ex); return K(0, T.void);
+} });
+BUILTINS.__leaf_zero = leafwise('__zero1', 1); BUILTINS.__leaf_sgd = leafwise('__sgd1', 2); BUILTINS.__leaf_adam = leafwise('__adam1', 4);
 for (const k of ['i32', 'i64', 'u8', 'u32', 'u64', 'f32', 'f64']) BUILTINS[k] = castTo(k);
 for (const k of [2, 3, 4]) BUILTINS['vec' + k] = vecOf(k);
 for (const k of ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'pow']) BUILTINS[k] = lib64(k);

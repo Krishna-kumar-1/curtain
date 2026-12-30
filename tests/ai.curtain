@@ -1,0 +1,26 @@
+use ai
+struct Pair { a: f32, xs: [f32], name: str = "p" }
+fn square(x: f32) -> f32 = x * x
+fn wavy(x: f32) -> f32 = sin(x) * exp(-x * 0.3) + tanh(x) / (1.0 + x * x) + sqrt(x) + log(x) + pow(x, 2.5)
+fn looped(xs: [f32]) -> f32 { var s: f32 = 1.0
+  for i, x in xs { if x > 0.0 { s *= x } else { s -= x * f32(i) } }
+  s }
+fn mixed(p: Pair, k: f32) -> f32 = p.a * p.xs.sum() * k
+fn near(a: f32, b: f32, tol: f32 = 0.01) -> bool = abs(a - b) <= tol * max(1.0, abs(b))
+test "one number" { let g = grad(square, 3.0)
+  assert g.value == 9.0 && g.d == 6.0 }
+test "matches small differences" {
+  for i in 1..8 { let x = f32(i) * 0.4
+    let g = grad(wavy, x)
+    let slope = (wavy(x + 0.005) - wavy(x - 0.005)) / 0.01
+    assert near(g.d, slope), "x = {x}" }
+}
+test "lists, loops and branches" { let g = grad(looped, [2.0, -3.0, 4.0])
+  assert g.value == 20.0
+  assert g.d == [4.0, -4.0, 5.0] }
+test "structs keep their shape" { let g = grad(mixed, Pair(2.0, [1.0, 2.0]), 10.0)
+  assert g.d.a == 30.0 && g.d.xs == [20.0, 20.0] && g.d.name == "p" }
+test "descend finds a minimum" { var x = 5.0
+  for _ in 0..100 { let g = grad(square, x)
+    descend(mut x, g.d, 0.1) }
+  assert abs(x) < 0.001 }

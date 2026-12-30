@@ -11,21 +11,21 @@ export function parse(src, file, onError) {
   const errors = [];
   const fail = (d) => { errors.push(d); onError && onError(d); };
   let toks;
-  try { toks = lex(src, file); } catch (e) { if (!(e instanceof Diag)) throw e; fail(e); return { decls: [], errors }; }
-  const p = new Parser(src, file, toks);
+  try { toks = lex(src, file); } catch (e) { if (!(e instanceof Diag)) throw e; fail(e); return { decls: [], errors, lost: [], broken: true }; }
+  const p = new Parser(src, file, toks); p.fail = fail; const lost = [];
   const decls = [];
   while (p.t.k !== 'eof') {
     const s = p.i;
     try { decls.push(p.decl()); } catch (e) {
       if (!(e instanceof Diag)) throw e;
-      fail(e);
+      fail(e); for (let j = s; j < s + 3 && toks[j]; j++) if (toks[j].k === 'id') lost.push(toks[j].v); // names we could not read
       if (p.i === s) p.i++;
       // Recover at the next declaration that starts in column 1.
       while (p.t.k !== 'eof' && !(p.t.nl && DECL.has(p.t.v) && (p.t.pos === 0 || src[p.t.pos - 1] === '\n'))) p.i++;
       p.sig = [1];
     }
   }
-  return { decls, errors };
+  return { decls, errors, lost };
 }
 
 class Parser {
@@ -181,7 +181,16 @@ class Parser {
   // ---- statements ----
   block(where) {
     const o = this.open('{', where); const stmts = [];
-    while (!this.is('}') && this.t.k !== 'eof') stmts.push(this.stmt());
+    while (!this.is('}') && this.t.k !== 'eof') {
+      const s = this.i, sig = this.sig.slice();
+      try { stmts.push(this.stmt()); } catch (e) {
+        if (!(e instanceof Diag) || !this.fail) throw e;
+        // Skip just this statement, so the rest of the function is still checked.
+        let d = 0, j = s; const end = Math.max(this.i, s + 1);
+        for (; this.toks[j].k !== 'eof'; j++) { const t = this.toks[j]; if (j >= end && d === 0 && (t.nl || t.v === '}')) break; if (t.k === 'op') { if ('{(['.includes(t.v)) d++; else if ('})]'.includes(t.v) && --d < 0) throw e; } if (t.nl && DECL.has(t.v) && this.src[t.pos - 1] === '\n') throw e; }
+        if (this.toks[j].k === 'eof') throw e; this.fail(e); this.i = j; this.sig = sig; const a = this.toks[s], b = this.toks[s + 1]; stmts.push({ k: 'bad', name: b?.k === 'id' ? b.v : null, tok: a });
+      }
+    }
     const c = this.close('}', o);
     return { k: 'block', stmts, tok: o, endTok: c };
   }

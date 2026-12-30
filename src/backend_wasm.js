@@ -249,7 +249,8 @@ export function emitWasm(prog, opt = {}) {
   sec(2, vec(imports, (f, b) => { nm('h', b); nm(f.name, b); b.push(0); uleb(f.type, b); })); sec(3, vec(all, (f, b) => uleb(f.type, b)));
   const hb = (dataEnd + 15) & ~15; sec(5, [1, 0, ...(() => { const b = []; uleb(Math.ceil((hb + 65536) / 65536), b); return b; })()]);
   sec(6, vec(globals, (t, b, i) => { b.push(VT[t], 1); if (t === 'i32') { b.push(0x41); sleb(i === gHeap ? hb : 0, b); } else if (t === 'i64') b.push(0x42, 0); else if (t === 'f32') b.push(0x43, 0, 0, 0, 0); else b.push(0x44, 0, 0, 0, 0, 0, 0, 0, 0); b.push(0x0b); }));
-  sec(7, vec([['memory', null], ...exports], ([n, f], b) => { nm(n, b); if (f) { b.push(0); uleb(f.idx, b); } else b.push(2, 0); }));
+  const gx = []; if (opt.exportGlobals) prog.globals.forEach((g, i) => leavesOf(g.t).forEach((_, j) => gx.push([`g${i}_${j}`, gBase.get(g) + j])));
+  sec(7, vec([['memory', null], ...exports, ...gx], ([n, f], b) => { nm(n, b); if (typeof f === 'number') { b.push(3); uleb(f, b); } else if (f) { b.push(0); uleb(f.idx, b); } else b.push(2, 0); }));
   sec(10, vec(all, (f, b) => { const c = []; const runs = []; for (const l of f.locals) { const r = runs[runs.length - 1]; if (r && r[1] === l) r[0]++; else runs.push([1, l]); } uleb(runs.length, c); runs.forEach(([n, t]) => { uleb(n, c); c.push(VT[t]); }); for (const x of f.code) if (typeof x === 'number') c.push(x); else uleb(x.ref.idx, c); c.push(0x0b); uleb(c.length, b); for (let i = 0; i < c.length; i++) b.push(c[i]); }));
   if (data.length) sec(11, vec(data, ([at, bytes], b) => { b.push(0, 0x41); sleb(at, b); b.push(0x0b); uleb(bytes.length, b); for (const x of bytes) b.push(x); }));
   const names = []; nm('name', names); const sub = vec([...imports, ...all], (f, b, i) => { uleb(i, b); nm(f.name, b); }); names.push(1); uleb(sub.length, names); for (const x of sub) names.push(x); sec(0, names);

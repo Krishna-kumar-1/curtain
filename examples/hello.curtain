@@ -1,0 +1,5 @@
+fn main() {
+  let name = "Curtain"
+  print("Hello from {name}!")
+  for i in 1..=3 { print("{i} squared is {i * i}") }
+}

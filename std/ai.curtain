@@ -1,0 +1,122 @@
+// ai: gradients and small neural networks.
+//
+//   let g = grad(loss, net, data)   // g.value is the loss, g.d is how to change `net`
+//   opt.step(mut net, g.d)          // take one step downhill
+//
+// `grad` works on ordinary functions: loops, `if`, lists and structs are all fine.
+
+struct Grad<T> { value: f32, d: T }
+
+// ---- how grad works: every operation on a Var writes one line on a tape ----
+struct Var { v: f32, i: i32 }
+struct __Op { a: i32, da: f32, b: i32, db: f32 }
+var __TAPE: [__Op] = []
+var __ADJ: [f32] = []
+
+fn __tape_reset() { __TAPE.clear() }
+fn __const(v: f32) -> Var = Var(v, -1)
+fn __leaf(v: f32) -> Var { __TAPE.push(__Op(-1, 0, -1, 0))
+  Var(v, __TAPE.len() - 1) }
+fn __rec1(v: f32, a: Var, da: f32) -> Var {
+  if a.i < 0 { return Var(v, -1) }
+  __TAPE.push(__Op(a.i, da, -1, 0))
+  Var(v, __TAPE.len() - 1)
+}
+fn __rec2(v: f32, a: Var, da: f32, b: Var, db: f32) -> Var {
+  if a.i < 0 && b.i < 0 { return Var(v, -1) }
+  __TAPE.push(__Op(a.i, da, b.i, db))
+  Var(v, __TAPE.len() - 1)
+}
+fn __backward(from: i32) {
+  let n = __TAPE.len()
+  __ADJ = fill(n, 0.0)
+  if from < 0 { return }
+  __ADJ[from] = 1.0
+  var i = from
+  while i >= 0 {
+    let g = __ADJ[i]
+    if g != 0.0 {
+      let o = __TAPE[i]
+      if o.a >= 0 { __ADJ[o.a] += g * o.da }
+      if o.b >= 0 { __ADJ[o.b] += g * o.db }
+    }
+    i -= 1
+  }
+}
+fn __adjoint(x: Var) -> f32 = if x.i < 0 { 0.0 } else { __ADJ[x.i] }
+
+op +(a: Var, b: Var) -> Var = __rec2(a.v + b.v, a, 1.0, b, 1.0)
+op -(a: Var, b: Var) -> Var = __rec2(a.v - b.v, a, 1.0, b, -1.0)
+op *(a: Var, b: Var) -> Var = __rec2(a.v * b.v, a, b.v, b, a.v)
+op /(a: Var, b: Var) -> Var = __rec2(a.v / b.v, a, 1.0 / b.v, b, -a.v / (b.v * b.v))
+fn sin(x: Var) -> Var = __rec1(sin(x.v), x, cos(x.v))
+fn cos(x: Var) -> Var = __rec1(cos(x.v), x, -sin(x.v))
+fn exp(x: Var) -> Var { let e = exp(x.v)
+  __rec1(e, x, e) }
+fn log(x: Var) -> Var = __rec1(log(x.v), x, 1.0 / x.v)
+fn sqrt(x: Var) -> Var { let s = sqrt(x.v)
+  __rec1(s, x, 0.5 / max(s, 1e-12)) }
+fn tanh(x: Var) -> Var { let y = tanh(x.v)
+  __rec1(y, x, 1.0 - y * y) }
+fn abs(x: Var) -> Var = __rec1(abs(x.v), x, sign(x.v))
+fn floor(x: Var) -> Var = Var(floor(x.v), -1)
+fn pow(x: Var, y: Var) -> Var { let p = pow(x.v, y.v)
+  __rec2(p, x, y.v * pow(x.v, y.v - 1.0), y, if x.v > 0.0 { p * log(x.v) } else { 0.0 }) }
+fn min(a: Var, b: Var) -> Var = if a.v < b.v { a } else { b }
+fn max(a: Var, b: Var) -> Var = if a.v > b.v { a } else { b }
+
+// ---- layers ----
+struct Dense { w: [f32], b: [f32] }
+fn dense(mut r: Rng, inputs: i32, outputs: i32) -> Dense {
+  let scale = sqrt(2.0 / f32(inputs + outputs))
+  var w: [f32] = []
+  for _ in 0..inputs * outputs { w.push(r.normal() * scale) }
+  Dense(w, fill(outputs, 0.0))
+}
+fn run(layer: Dense, x: [f32]) -> [f32] {
+  let n = x.len()
+  var out: [f32] = []
+  out.reserve(layer.b.len())
+  for i in 0..layer.b.len() {
+    var s = layer.b[i]
+    for j in 0..n { s += layer.w[i * n + j] * x[j] }
+    out.push(s)
+  }
+  out
+}
+fn relu(x: f32) -> f32 = max(x, 0.0)
+fn sigmoid(x: f32) -> f32 = 1.0 / (1.0 + exp(-x))
+fn tanh(xs: [f32]) -> [f32] = xs.map(|x| tanh(x))
+fn relu(xs: [f32]) -> [f32] = xs.map(|x| relu(x))
+fn softmax(xs: [f32]) -> [f32] {
+  let top = xs.reduce(-1e30, |a, b| max(a, b))
+  let e = xs.map(|x| exp(x - top))
+  let s = e.sum()
+  e.map(|x| x / s)
+}
+// How wrong a prediction is.
+fn mse(a: [f32], b: [f32]) -> f32 { var s: f32 = 0.0
+  for i in 0..a.len() { s += (a[i] - b[i]) * (a[i] - b[i]) }
+  s / f32(a.len()) }
+fn cross_entropy(scores: [f32], answer: i32) -> f32 = -log(softmax(scores)[answer] + 1e-9)
+
+// ---- learning ----
+struct Adam<T> { m: T, v: T, steps: i32 = 0 }
+fn adam<T>(net: T) -> Adam<T> { var zero = net
+  __leaf_zero(mut zero)
+  Adam(zero, zero) }
+fn __zero1(mut x: f32) { x = 0.0 }
+fn __sgd1(mut x: f32, g: f32, rate: f32) { x -= rate * g }
+fn __adam1(mut x: f32, g: f32, mut m: f32, mut v: f32, rate: f32) {
+  m = m * 0.9 + g * 0.1
+  v = v * 0.999 + g * g * 0.001
+  x -= rate * m / (sqrt(v) + 1e-8)
+}
+fn step<T>(mut o: Adam<T>, mut net: T, d: T, rate: f32 = 0.01) {
+  o.steps += 1
+  let n = f32(o.steps)
+  let fixed = rate * sqrt(1.0 - pow(0.999, n)) / (1.0 - pow(0.9, n))
+  __leaf_adam(mut net, d, mut o.m, mut o.v, fixed)
+}
+// The simplest rule: move every number a little against its gradient.
+fn descend<T>(mut net: T, d: T, rate: f32) { __leaf_sgd(mut net, d, rate) }

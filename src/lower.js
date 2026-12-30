@@ -114,6 +114,7 @@ export class Ctx {
     this.blk = r.blk; this.dead = r.dead; this.scopes.push(r.sc);
     if (!r.dead) {
       if (r.v) this.ret(r.v, b.stmts[b.stmts.length - 1].tok);
+      else if (this.poison) this.dropScope(r.sc);
       else if (f.ret && f.ret !== T.void) throw this.err('E042', `\`${f.name}\` should return ${show(f.ret)}, but can reach its end without returning anything`, b.endTok || b.tok, { hint: 'end with a value or a `return`' });
       else { if (!f.ret) f.ret = T.void; this.dropScope(r.sc); }
     }
@@ -266,6 +267,7 @@ export class Ctx {
 
   // ---- statements ----
   stmt(s) {
+    if (s.k === 'bad') { this.poison = true; if (s.name) this.bind(s.name, { k: 'loc', l: this.local(s.name, T.err, { mut: true }) }); return; }
     if (s.k === 'let') return this.letStmt(s);
     this.push();
     switch (s.k) {
@@ -556,6 +558,7 @@ export class Ctx {
 
   // ---- expressions ----
   unknown(name, tok, extra) {
+    if (this.ck.lost.has(name)) return quiet();
     const names = []; for (let c = this; c; c = c.parent) for (const s of c.scopes) names.push(...s.names.keys());
     const s = closest(name, [...names, ...this.ck.consts.keys(), ...[...this.ck.fns.keys()].filter((n) => !n.startsWith('_') && !n.startsWith('op')), ...Object.keys(BUILTINS), ...this.ck.variants.keys()]);
     const alias = { null: 'None', nil: 'None', None_: 'None', True: 'true', False: 'false', self: 'the first parameter' }[name];
@@ -649,7 +652,7 @@ export class Ctx {
     return cmp ? this.compare(o, l, r, tok) : this.binop(o, l, r, tok, exp);
   }
   field(a, exp) {
-    if (a.e.k === 'name' && !this.look(a.e.name) && !this.ck.consts.has(a.e.name)) { const d = this.ck.types.get(a.e.name); if (d?.k === 'enum') return this.variant(a.name, d, [], a.at, exp); }
+    if (a.e.k === 'name' && !this.look(a.e.name) && !this.ck.consts.has(a.e.name)) { const d = this.ck.types.get(a.e.name); if (d?.k === 'enum') { this.ck.noteUse(this.decl, d, a.e.tok); return this.variant(a.name, d, [], a.at, exp); } }
     let e = this.ex(a.e); if (e.t === T.err) throw quiet(); if (e.own) e = this.spill(e);
     if (e.t.vec) {
       const set = 'xyzw'.includes(a.name[0]) ? 'xyzw' : 'rgba'; const sw = [...a.name].map((c) => set.indexOf(c));
@@ -692,7 +695,7 @@ export class Ctx {
     if (a.f.k !== 'name') throw this.err('E060', 'only named functions can be called', a.f.tok);
     const name = a.f.name, tok = a.f.tok; const args = a.args.slice();
     if (a.self) {
-      if (a.self.k === 'name' && !this.look(a.self.name) && !this.ck.consts.has(a.self.name)) { const d = this.ck.types.get(a.self.name); if (d?.k === 'enum') return this.variant(name, d, args, tok, exp); if (d) throw this.err('E060', `\`${a.self.name}\` is a type, so it has no functions of its own`, a.self.tok, { hint: `create one with \`${a.self.name}(...)\`` }); }
+      if (a.self.k === 'name' && !this.look(a.self.name) && !this.ck.consts.has(a.self.name)) { const d = this.ck.types.get(a.self.name); if (d?.k === 'enum') { this.ck.noteUse(this.decl, d, a.self.tok); return this.variant(name, d, args, tok, exp); } if (d) throw this.err('E060', `\`${a.self.name}\` is a type, so it has no functions of its own`, a.self.tok, { hint: `create one with \`${a.self.name}(...)\`` }); }
       args.unshift({ e: a.self, self: true, mut: true });
     } else {
       const b = this.look(name);
@@ -714,6 +717,7 @@ export class Ctx {
       if (use) return bi.go(this, args, tok, exp, a);
     }
     if (!c) {
+      if (this.ck.lost.has(name)) throw quiet();
       if (name === 'println') throw this.err('E100', 'Curtain\'s `print` already ends the line', tok, { hint: 'write `print(...)`', fix: fix(tok, 'print') });
       const s = closest(name, [...[...this.ck.fns.keys()].filter((n) => !n.startsWith('_') && !n.startsWith('op')), ...Object.keys(BUILTINS), ...this.ck.types.keys(), ...this.ck.variants.keys()]);
       const inMod = this.ck.elsewhere?.(name);

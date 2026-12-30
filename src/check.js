@@ -13,7 +13,7 @@ export class Checker {
     this.load = load; // (path, fromFile) => { file, src } | null
     this.files = new Map(); this.std = new Set(); this.decls = [];
     this.fns = new Map(); this.types = new Map(); this.consts = new Map(); this.variants = new Map(); this.tests = [];
-    this.errors = []; this.warnings = []; this.insts = new Map(); this.irfns = []; this.globals = []; this.queue = []; this.ids = 0;
+    this.errors = []; this.warnings = []; this.insts = new Map(); this.irfns = []; this.globals = []; this.queue = []; this.ids = 0; this.lost = new Set();
     this.use('prelude', null, null);
   }
 
@@ -25,8 +25,8 @@ export class Checker {
   }
   add(file, src, std = false) {
     this.files.set(file, src); if (std) this.std.add(file);
-    const { decls, errors } = parse(src, file);
-    this.errors.push(...errors);
+    const { decls, errors, lost } = parse(src, file);
+    this.errors.push(...errors); lost.forEach((n) => this.lost.add(n));
     for (const d of decls) {
       d.std = std; d.uses = new Map(); d.src = src;
       try { this.declare(d); } catch (e) { this.report(e); }
@@ -70,6 +70,7 @@ export class Checker {
     if (PRIMS.includes(t.name)) return T[t.name];
     const d = this.types.get(t.name);
     if (!d) {
+      if (this.lost.has(t.name)) throw quiet();
       const alias = { int: 'i32', float: 'f32', double: 'f64', string: 'str', String: 'str', bytes: '[u8]', number: 'f32', boolean: 'bool', usize: 'i32', Vec3: 'vec3', Vector3: 'vec3' }[t.name];
       const c = alias || closest(t.name, [...PRIMS, ...this.types.keys(), ...(env.tv?.keys() || [])]);
       throw new Diag('E032', `there is no type called \`${t.name}\``, t.tok, c ? { hint: `did you mean \`${c}\`?`, fix: fix(t.tok, c) } : {});
@@ -127,6 +128,7 @@ export class Checker {
       if (t.k !== 'struct' || t.decl !== d) return -1;
       let c = 0; for (let i = 0; i < pt.args.length; i++) { const x = this.unify(pt.args[i], t.args[i], env, from); if (x < 0) return -1; c += x; } return c;
     }
+    if (env.ad && /^vec[234]$/.test(pt.name)) return -1;
     return fits(t, this.resolve(pt, env, from));
   }
   settle(env, tps) { for (const n of tps) if (!env.tv.has(n) && env.soft?.has(n)) env.tv.set(n, env.soft.get(n).k === 'ilit' ? T.i32 : env.ad ? this.varT() : T.f32); }

@@ -1,0 +1,54 @@
+// Teach a small neural network to tell two spirals apart. No libraries, no Python.
+use ai
+
+struct Net { a: Dense, b: Dense, c: Dense }
+struct Point { x: [f32], label: f32 }
+
+fn predict(net: Net, x: [f32]) -> f32 {
+  let h1 = tanh(net.a.run(x))
+  let h2 = tanh(net.b.run(h1))
+  sigmoid(net.c.run(h2)[0])
+}
+
+fn loss(net: Net, batch: [Point]) -> f32 {
+  var total: f32 = 0.0
+  for p in batch {
+    let y = predict(net, p.x)
+    total -= p.label * log(y + 1e-7) + (1.0 - p.label) * log(1.0 - y + 1e-7)
+  }
+  total / f32(batch.len())
+}
+
+fn spirals(mut r: Rng, n: i32) -> [Point] {
+  var out: [Point] = []
+  for i in 0..n {
+    let side = f32(i % 2)
+    let u = sqrt(r.float())
+    let a = u * 9.0 + side * PI
+    out.push(Point([u * cos(a) + r.normal() * 0.015, u * sin(a) + r.normal() * 0.015], side))
+  }
+  out
+}
+
+fn main() {
+  var r = Rng(3)
+  let data = spirals(mut r, 400)
+  var net = Net(dense(mut r, 2, 24), dense(mut r, 24, 24), dense(mut r, 24, 1))
+  var opt = adam(net)
+  let start = now()
+  for epoch in 0..=600 {
+    let g = grad(loss, net, data)
+    opt.step(mut net, g.d, 0.01)
+    if epoch % 100 == 0 { print("step {epoch:>4}  loss {g.value:.4}") }
+  }
+  let right = data.filter(|p| (predict(net, p.x) > 0.5) == (p.label > 0.5)).len()
+  print("{right} of {data.len()} correct in {now() - start:.1}s")
+  for row in 0..18 {
+    var line = ""
+    for col in 0..44 {
+      let y = predict(net, [f32(col) / 21.5 - 1.0, 1.0 - f32(row) / 8.5])
+      line += if y > 0.5 { "#" } else { "." }
+    }
+    print(line)
+  }
+}
