@@ -333,7 +333,9 @@ export class FilmPlayer {
       if (++this.tile < T * T) continue;
       this.tile = 0;
       this.n++;
-      if (this.n > 8 && this.n % 4) continue;
+      // The first few light paths are still grainy; keep the fast picture until there are enough.
+      this.on({ t: this.t, n: this.n, max });
+      if (this.n < 8 || (this.n % 4 && this.n < max)) continue;
       let a = this.target('clean0', w, h, 1, true),
         b = this.target('clean1', w, h, 1, true);
       this.pass(this.tools.prep, a, { uA: to.tex[0], uC: to.tex[2] }, { uN: this.n });
@@ -344,7 +346,6 @@ export class FilmPlayer {
       const done = this.target('done', w, h);
       this.pass(this.tools.remix, done, { uA: a.tex[0], uC: to.tex[2] });
       this.show(done);
-      this.on({ t: this.t, n: this.n, max });
     }
   }
   startSound() {

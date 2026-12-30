@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Curtain: a small language for programs, apps and 3D films</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Curtain is a small compiled programming language. Write programs, apps and realistic 3D films, and try it all in your browser.">
+<meta property="og:title" content="Curtain">
+<meta property="og:description" content="A small language for programs, apps and 3D films. Put your own name on the stage.">
+<meta property="og:image" content="https://krishna-kumar-1.github.io/curtain/site/img/premiere.webp">
+<meta name="theme-color" content="#5c0817">
+<link rel="icon" href="site/img/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Limelight&family=Figtree:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="site/style.css">
+</head>
+<body>
+<header class="house">
+  <nav class="bar wrap" aria-label="Main">
+    <a class="mark" href="#top"><img src="site/img/logo.svg" width="34" height="34" alt="">Curtain</a>
+    <a href="#try">Try it</a><a href="#speed">Speed</a><a href="#install">Install</a>
+    <a href="https://github.com/Krishna-kumar-1/curtain">GitHub</a>
+  </nav>
+  <div class="stage3d" id="top">
+    <canvas id="show" aria-label="A red velvet curtain opens on golden letters"></canvas>
+    <button class="hold" id="hold" aria-label="Pause" hidden><svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+  </div>
+  <div class="wrap bill">
+    <form id="namef">
+      <label for="name">Put your name on the stage</label>
+      <div class="line"><input id="name" maxlength="16" autocomplete="off" placeholder="Krishna or कृष्णा"><button class="btn go">Raise the curtain</button></div>
+      <p id="namen" role="status">English or Hindi. Drag the stage to look around.</p>
+    </form>
+    <div>
+      <h1>A small language for programs, apps and 3D films</h1>
+      <p>The stage above is not a video. It is <a href="#try=premiere"><span id="lines">about 70</span> lines of Curtain</a>, compiled in this page and drawn live by your graphics card.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="wrap" id="try">
+  <h2>Try it here</h2>
+  <p class="lead">Pick something, change the code, and watch it change. Nothing to install.</p>
+  <div class="acts" id="acts" role="group" aria-label="Examples"></div>
+  <div class="tools">
+    <button class="btn go" id="run">Run</button>
+    <button class="btn" id="stop" hidden>Stop</button>
+    <button class="btn" id="test" hidden>Run tests</button>
+    <button class="btn" id="save">Save as one HTML file</button>
+    <button class="btn" id="link">Copy link to this code</button>
+    <span class="state" id="state" role="status"></span>
+  </div>
+  <div class="desk">
+    <section class="code" aria-label="Code">
+      <div class="ideas" id="ideas"></div>
+      <div class="ed" id="ed"><div class="gut" id="gut" aria-hidden="true"></div><div class="lay"><pre id="hl" aria-hidden="true"></pre><textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Curtain code"></textarea></div></div>
+      <div class="info" id="info"></div>
+    </section>
+    <section class="right" aria-label="Result">
+      <div class="ask" id="ask" hidden><form id="askf"><input id="want" placeholder="a red lighthouse at night with a turning light" aria-label="What to make"><button class="btn" id="askb">Write it with Claude</button></form><p id="askn">Claude reads the one-page guide and writes the code. If the compiler finds a mistake, Claude gets the error and fixes it. This uses your own Claude account.</p></div>
+      <div class="stage" id="stage"></div>
+      <p class="under" id="under"></p>
+    </section>
+  </div>
+</section>
+
+<section class="velvet" id="speed" hidden><div class="wrap">
+  <h2>How fast it is</h2>
+  <p class="lead">The same work written plainly in each language, timed on the same two-core machine. Shorter is faster.</p>
+  <div class="picks" id="picks" role="group" aria-label="Test"></div>
+  <div id="bench"></div>
+  <p class="fine" id="benchn"></p>
+</div></section>
+
+<section class="wrap" id="install">
+  <h2>On your own computer</h2>
+  <p class="lead">Curtain has no dependencies. You need Node 18 or newer. Native programs also need Clang, GCC or Zig, and MP4 files need ffmpeg.</p>
+  <div class="cmd"><pre id="get">git clone https://github.com/Krishna-kumar-1/curtain
+cd curtain
+npm link
+ctn examples/hello.ctn</pre><button class="btn" data-copy="get">Copy</button></div>
+  <dl class="does">
+    <div><dt><code>ctn hello.ctn</code></dt><dd>Run a program.</dd></div>
+    <div><dt><code>ctn build hello.ctn</code></dt><dd>Make a native program for this computer. Add <code>--target windows</code>, <code>mac</code>, <code>linux</code> or <code>linux-arm</code> for others.</dd></div>
+    <div><dt><code>ctn build app.ctn --target web</code></dt><dd>Make one HTML file that opens on phones and computers.</dd></div>
+    <div><dt><code>ctn film night.ctn --look film</code></dt><dd>Render a realistic MP4.</dd></div>
+    <div><dt><code>ctn impact shop.ctn TAX</code></dt><dd>List everything that a change to <code>TAX</code> would touch.</dd></div>
+    <div><dt><code>ctn fix shop.ctn</code></dt><dd>Apply the corrections the compiler suggests.</dd></div>
+  </dl>
+</section>
+</main>
+<footer class="velvet"><div class="wrap foot"><p>Created by <a href="https://github.com/Krishna-kumar-1">Krishna Kumar</a>. Free to use under the MIT licence.</p><p>Curtain is version 0.2 and still changing. Don't use it yet for anything that has to be secure or can't fail.</p></div></footer>
+<script type="module" src="site/main.js"></script>
+</body>
+</html>

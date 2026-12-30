@@ -9,8 +9,19 @@ import { finish } from './passes.js';
 
 const AUTO = Object.create(null);
 for (const [m, names] of Object.entries({
-  json: ['to_json', 'from_json', 'Json'],
-  time: ['Date', 'today', 'date_of', 'unix_time'],
+  json: ['to_json', 'from_json', 'Json', 'as_text', 'as_num', 'as_bool', 'as_list'],
+  time: [
+    'Date',
+    'today',
+    'date_of',
+    'unix_time',
+    'iso',
+    'long_date',
+    'clock_time',
+    'day_name',
+    'month_name',
+    'day_number',
+  ],
 }))
   for (const n of names) AUTO[n] = m;
 export { AUTO };

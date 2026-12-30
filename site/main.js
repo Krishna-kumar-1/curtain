@@ -1,10 +1,51 @@
-import { check, describe, loadWasm, emitWasm, graph, impact, label, format } from './src/index.js';
-import { compileWeb, kindOf, webPage } from './src/web.js';
-import { lex, KEYWORDS } from './src/lexer.js';
-import { PRIMS } from './src/types.js';
-import { filmView, FILM_CSS } from './web/player.js';
-import { appView, APP_CSS } from './web/app.js';
-import { STD, EXAMPLES, GUIDE, BENCH } from './data.js';
+import { check, describe, loadWasm, emitWasm, graph, impact, label, format } from '../src/index.js';
+import { compileWeb, kindOf, webPage } from '../src/web.js';
+import { lex, KEYWORDS } from '../src/lexer.js';
+import { PRIMS } from '../src/types.js';
+import { filmView, FilmPlayer, dragLook, FILM_CSS } from '../web/player.js';
+import { appView, APP_CSS } from '../web/app.js';
+import { assetLoader } from '../src/assets/host.js';
+import { loadShaper, shaperReady } from '../src/assets/letters.js';
+
+// The page reads the language straight from its source folders; there is nothing to build.
+const root = new URL('../', import.meta.url);
+const packed = globalThis.CURTAIN_FILES;
+const text = async (p) => packed?.[p] ?? (await fetch(new URL(p, root))).text();
+const bytes = async (p) => new Uint8Array(await (await fetch(new URL(p, root))).arrayBuffer());
+const many = async (dir, names) =>
+  Object.fromEntries(await Promise.all(names.map(async (n) => [n, await text(`${dir}/${n}.ctn`)])));
+const LIST = [
+  ['premiere', 'Premiere', '3D film'],
+  ['namaste', 'नमस्ते', '3D film'],
+  ['jewels', 'Jewels', '3D film'],
+  ['donut', 'Donut', '3D film'],
+  ['opening_night', 'Opening Night', '3D film with sound'],
+  ['expenses', 'Expenses', 'App', 'ui.input("What?")\nui.bars(...)'],
+  ['counter', 'Counter', 'App', 'if ui.button("+") {\n  s.count += 1 }'],
+  ['tour', 'Quick tour', 'Program', 'match shape {\n  Dot => 0'],
+  ['spiral', 'Neural network', 'AI', 'grad(|m| loss(m))'],
+  ['hello', 'Hello', 'Program', 'print("Hello")'],
+];
+const [STD, EXAMPLES, GUIDE, BENCH] = await Promise.all([
+  many('std', ['prelude', 'film', 'render', 'ai', 'app', 'json', 'time']),
+  many(
+    'examples',
+    LIST.map((x) => x[0]),
+  ),
+  text('docs/AI-GUIDE.md'),
+  text('bench/results.json').then(JSON.parse),
+]);
+// 3D text needs a font and the text shaper; fetch them the first time a program uses `letters`.
+const VENDOR = {};
+let shaping = null;
+const wantsText = (s) => /\bletters\s*\(/.test(s) && !shaperReady();
+const getShaper = () =>
+  (shaping ||= Promise.all(
+    ['harfbuzz/harfbuzz.wasm', 'fonts/Poppins-Bold.ttf'].map((p) => bytes('vendor/' + p)),
+  ).then(async ([w, f]) => {
+    VENDOR['fonts/Poppins-Bold.ttf'] = f;
+    await loadShaper(w);
+  }));
 
 const $ = (id) => document.getElementById(id);
 const src = $('src'),
@@ -19,19 +60,76 @@ css.textContent = FILM_CSS + APP_CSS;
 document.head.append(css);
 const load = (p) => (STD[p] ? { file: `std/${p}.ctn`, src: STD[p], std: true } : null);
 const FILE = 'main.ctn';
-const LIST = [
-  ['opening_night', 'Film: Opening Night'],
-  ['donut', 'Film: Donut'],
-  ['first_film', 'Film: Bouncing ball'],
-  ['tour', 'Program: Quick tour'],
-  ['spiral', 'AI: Train a neural network'],
-  ['expenses', 'App: Expenses'],
-  ['counter', 'App: Counter'],
-  ['hello', 'Program: Hello'],
-].filter(([k]) => EXAMPLES[k]);
-for (const [k, n] of LIST) $('pick').add(new Option(n, k));
-$('pick').add(new Option('My code', 'mine'));
-$('pick').options[LIST.length].hidden = true;
+load.asset = assetLoader({ file: () => null, vendor: (p) => VENDOR[p] });
+let pick = LIST[0][0];
+const choose = (k) => {
+  pick = k;
+  for (const b of $('acts').children) b.setAttribute('aria-pressed', b.dataset.k === k);
+  ideas();
+};
+for (const [k, n, kind, code] of LIST) {
+  const b = document.createElement('button');
+  b.className = 'act';
+  b.dataset.k = k;
+  const i = document.createElement('i');
+  if (code) i.textContent = code;
+  else i.style.backgroundImage = `url(${new URL(`img/${k}-s.webp`, import.meta.url)})`;
+  const t = document.createElement('small');
+  t.textContent = kind;
+  b.append(i, n, t);
+  b.onclick = () => open_(k);
+  $('acts').append(b);
+}
+// One-click changes, so people can see what happens before they know the language.
+const IDEAS = {
+  premiere: [
+    ['Blue curtain', 'velvet(vec3(0.42, 0.010, 0.030))', 'velvet(vec3(0.015, 0.05, 0.42))'],
+    ['Letters of glass', '.of(gold(0.2))', '.of(glass(vec3(0.6, 0.9, 1.0)))'],
+    ['Write नमस्ते', 'letters("Curtain")', 'letters("नमस्ते")'],
+    ['Make a mistake', 'velvet(vec3', 'velvt(vec3'],
+  ],
+  namaste: [
+    ['Silver letters', '.of(gold(0.12))', '.of(silver(0.05))'],
+    ['Your own word', 'letters("नमस्ते")', 'letters("Hello")'],
+    ['Make a mistake', 'text3d(p', 'text3(p'],
+  ],
+  jewels: [
+    ['Ring of glass', 'knot.of(gold(0.14))', 'knot.of(diamond())'],
+    ['White marble', 'vec3(0.035, 0.035, 0.042), vec3(0.75, 0.52, 0.24)', 'vec3(0.8), vec3(0.2)'],
+    ['Make a mistake', 'copper(0.3)', 'coper(0.3)'],
+  ],
+  donut: [
+    ['Chocolate', 'rgb(0xff5fa2)', 'rgb(0x4a2210)'],
+    ['Make a mistake', 'rough: 0.25', 'ruff: 0.25'],
+  ],
+  counter: [['Make a mistake', 's.count', 's.cuont']],
+  hello: [
+    ['Count to ten', '1..=3', '1..=10'],
+    ['Make a mistake', 'print("{i}', 'pint("{i}'],
+  ],
+};
+function ideas() {
+  const box = $('ideas');
+  box.replaceChildren();
+  for (const [name, a, b] of IDEAS[pick] || []) {
+    if (!src.value.includes(a)) continue;
+    const x = document.createElement('button');
+    x.textContent = name;
+    x.onclick = () => {
+      const at = src.value.indexOf(a);
+      src.focus({ preventScroll: true });
+      src.setSelectionRange(at, at + a.length);
+      insert(b);
+      clearTimeout(timer);
+      const r = live();
+      jump(src.value.slice(0, at).split('\n').length);
+      if (r && !r.errors && view?.kind !== 'film') run();
+      ideas();
+    };
+    box.append(x);
+  }
+  if (box.childNodes.length) box.prepend('One click:');
+}
 let last = null,
   view = null,
   worker = null,
@@ -137,7 +235,7 @@ document.addEventListener('selectionchange', () => {
 const keep = () => {
   try {
     localStorage.setItem('curtain-code', src.value);
-    localStorage.setItem('curtain-pick', $('pick').value);
+    localStorage.setItem('curtain-pick', pick);
   } catch {
     /* private window */
   }
@@ -163,15 +261,18 @@ const mk = (tag, cls, text) => {
   return e;
 };
 function live() {
+  if (wantsText(src.value)) {
+    state.textContent = 'Fetching the letters';
+    getShaper().then(
+      () => run(),
+      () => (state.textContent = "The letters couldn't be loaded. Check your connection."),
+    );
+    return null;
+  }
   const t0 = performance.now();
   let r;
   try {
-    r = compileWeb(
-      FILE,
-      src.value,
-      load,
-      kindOf(src.value) === 'program' && !/^fn main\b/m.test(src.value) ? undefined : undefined,
-    );
+    r = compileWeb(FILE, src.value, load);
   } catch (e) {
     state.textContent = 'compiler problem';
     info.replaceChildren(mk('div', '', `The compiler itself failed: ${e.message}`));
@@ -271,7 +372,7 @@ function run(byHand, tests) {
     if (byHand && !stage.childNodes.length) under.textContent = 'Fix the marked mistakes first.';
     return;
   }
-  $('save').hidden = !downloads || tests;
+  $('save').hidden = !!tests;
   if (r.kind === 'film' && !tests) {
     if (view?.kind === 'film') {
       view.set(film(r));
@@ -284,8 +385,8 @@ function run(byHand, tests) {
       ...filmView(stage, film(r), {
         autoplay: !matchMedia('(prefers-reduced-motion: reduce)').matches,
         on: (s) => {
-          if (s.res)
-            under.textContent = `Playing at ${s.res[0]}×${s.res[1]}, matched to this device. Press the button for sound, or pause to sharpen the picture.`;
+          if (s.live)
+            under.textContent = 'Drag to look around. Pause to let the light settle into film quality.';
           else if (s.max)
             under.textContent =
               s.n < s.max
@@ -396,31 +497,74 @@ $('stop').onclick = () => {
   $('stop').hidden = true;
   under.textContent = 'Stopped.';
 };
-$('pick').onchange = () => {
-  src.value = EXAMPLES[$('pick').value] ?? src.value;
+function open_(k) {
+  src.value = EXAMPLES[k] ?? src.value;
   $('ed').scrollTop = 0;
+  choose(k);
   keep();
   reset();
   run();
+}
+$('link').onclick = async () => {
+  const same = src.value === EXAMPLES[pick];
+  const u = new URL(location.href);
+  u.search = '';
+  u.hash = same ? `try=${pick}` : `code=${await zip(src.value)}`;
+  await copy(u.href, $('link'));
 };
+const copy = async (t, b) => {
+  const was = b.textContent;
+  try {
+    await navigator.clipboard.writeText(t);
+    b.textContent = 'Copied';
+  } catch {
+    b.textContent = "Couldn't copy";
+  }
+  setTimeout(() => (b.textContent = was), 1600);
+};
+for (const b of document.querySelectorAll('[data-copy]'))
+  b.onclick = () => copy($(b.dataset.copy).textContent, b);
+const through = async (data, s) =>
+  new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(s)).arrayBuffer());
+const zip = async (t) =>
+  btoa(String.fromCharCode(...(await through(t, new CompressionStream('deflate-raw')))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=/g, '');
+const unzip = async (t) =>
+  new TextDecoder().decode(
+    await through(
+      Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)),
+      new DecompressionStream('deflate-raw'),
+    ),
+  );
 
 // ---- extras that need the page's permissions ----
 let downloads = null;
 (async () => {
   downloads = await window.claude?.use?.('downloads');
-  if (downloads && last && !last.errors) $('save').hidden = false;
 })();
 $('save').onclick = async () => {
   try {
-    const get = async (p) => (await fetch(new URL(`web/${p}`, import.meta.url))).text();
     const files = Object.fromEntries(
-      await Promise.all(['../src/wasm_host.js', 'player.js', 'app.js'].map(async (p) => [p, await get(p)])),
+      await Promise.all(
+        ['../src/wasm_host.js', 'player.js', 'app.js'].map(async (p) => [
+          p,
+          await text(p.startsWith('../') ? p.slice(3) : 'web/' + p),
+        ]),
+      ),
     );
     const o = webPage(FILE, src.value, load, (p) => files[p]);
-    await downloads.save({
-      filename: `${(last.info?.title || $('pick').value || 'curtain').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`,
-      data: new Blob([o.html], { type: 'text/html' }),
-    });
+    const filename = `${(last.info?.title || pick).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'curtain'}.html`;
+    const data = new Blob([o.html], { type: 'text/html' });
+    if (downloads) await downloads.save({ filename, data });
+    else {
+      const a = mk('a');
+      a.href = URL.createObjectURL(data);
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
     state.textContent = 'Saved as one HTML file';
   } catch (e) {
     if (e.code !== 'declined') state.textContent = "The file wasn't saved";
@@ -465,8 +609,7 @@ $('askf').onsubmit = async (e) => {
         note('Claude answered without code. Try describing it another way.');
         break;
       }
-      $('pick').options[LIST.length].hidden = false;
-      $('pick').value = 'mine';
+      choose('mine');
       src.value = c;
       keep();
       const r = live();
@@ -506,51 +649,160 @@ $('askf').onsubmit = async (e) => {
 };
 
 // ---- speed ----
-if (BENCH) {
-  $('speed').hidden = false;
-  $('benchn').textContent = BENCH.note;
-  for (const b of BENCH.tests) {
-    const d = mk('div');
-    d.append(mk('h3', '', b.name));
-    const top = Math.max(...b.rows.map((r) => r[1]));
-    for (const [n, ms] of b.rows) {
-      const r = mk('div', 'r' + (/^Curtain/.test(n) ? ' me' : ''));
-      const i = mk('i');
-      i.style.width = `${(ms / top) * 100}%`;
-      const h = mk('span');
-      h.append(i);
-      r.append(
-        mk('span', '', n),
-        h,
-        mk('span', '', ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(ms < 10 ? 1 : 0)} ms`),
-      );
-      d.append(r);
+$('speed').hidden = false;
+$('benchn').textContent = `Bars with a jagged end are too long to fit. ${BENCH.note}`;
+const showTest = (b, btn) => {
+  for (const x of $('picks').children) x.setAttribute('aria-pressed', x === btn);
+  // Python is so far behind that its bar is cut off; otherwise nobody could compare the rest.
+  const top = Math.max(...b.rows.filter((r) => r[0] !== 'Python').map((r) => r[1])) * 1.15;
+  const rows = [...b.rows].sort((x, y) => x[1] - y[1]);
+  if (!$('bench').childNodes.length)
+    for (const _ of rows) {
+      const r = mk('div', 'r'),
+        h = mk('span');
+      h.append(mk('i'));
+      r.append(mk('span'), h, mk('span'));
+      $('bench').append(r);
     }
-    $('bench').append(d);
+  rows.forEach(([n, ms], k) => {
+    const r = $('bench').children[k];
+    r.classList.toggle('me', /^Curtain/.test(n));
+    r.classList.toggle('cut', ms > top);
+    r.children[0].textContent = n;
+    r.querySelector('i').style.width = `${Math.min(100, (ms / top) * 100)}%`;
+    r.children[2].textContent = ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms.toFixed(0)} ms`;
+  });
+};
+BENCH.tests.forEach((b, k) => {
+  const x = mk('button', '', b.name);
+  x.onclick = () => showTest(b, x);
+  $('picks').append(x);
+  if (!k) showTest(b, x);
+});
+
+// ---- the stage at the top ----
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const show = $('show');
+const icon = (on) => {
+  $('hold').setAttribute('aria-label', on ? 'Pause' : 'Play');
+  $('hold')
+    .querySelector('path')
+    .setAttribute('d', on ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M7 4l13 8-13 8z');
+};
+const star = new FilmPlayer(show, (s) => {
+  if (s.loaded) {
+    show.classList.add('on');
+    if (calm) icon(false);
+    $('hold').hidden = false;
+  }
+  if ('playing' in s) {
+    $('hold').setAttribute('aria-label', s.playing ? 'Pause' : 'Play');
+    icon(s.playing);
+  }
+});
+star.fill = true;
+const frame_ = () => {
+  const r = show.getBoundingClientRect();
+  star.look[2] = Math.log(Math.max(1, 1.42 / (r.width / r.height)));
+  star.kick();
+};
+new ResizeObserver(frame_).observe(show);
+new IntersectionObserver((x) => star.visible(x[x.length - 1].isIntersecting)).observe(show);
+dragLook(show, star, () => (star.playing ? star.pause() : star.play(true)));
+$('hold').onclick = () => (star.playing ? star.pause() : star.play(true));
+async function raise(name) {
+  const note = (t) => ($('namen').textContent = t);
+  if (!star.ok) return note('This device has no WebGL2 graphics, so the stage shows a picture instead.');
+  try {
+    await getShaper();
+    const word = (name || 'Curtain').replace(/[\\"{}]/g, '');
+    const code = EXAMPLES.premiere.replace('letters("Curtain")', `letters("${word}")`);
+    const t0 = performance.now();
+    const r = compileWeb('stage.ctn', code, load);
+    if (r.errors)
+      return note(
+        /no letter/.test(r.errors[0].message)
+          ? 'The font has no letters for that. Try English or Hindi.'
+          : r.errors[0].message,
+      );
+    const ms = performance.now() - t0;
+    await star.load({ info: r.info, shaders: r.shaders });
+    star.t = calm ? 5 : name ? 0.3 : 0;
+    star.reset();
+    if (!calm) star.play(true);
+    else star.kick();
+    if (name) note(`Compiled in ${ms.toFixed(0)} ms. Drag the stage to look around.`);
+  } catch (e) {
+    console.error(e);
+    note("The live stage couldn't start here, so you see a picture instead.");
   }
 }
+$('namef').onsubmit = (e) => {
+  e.preventDefault();
+  const n = $('name').value.trim();
+  raise(n);
+  const u = new URL(location.href);
+  if (n) u.searchParams.set('name', n);
+  else u.searchParams.delete('name');
+  try {
+    history.replaceState(null, '', u);
+  } catch {
+    /* not allowed in some viewers */
+  }
+  $('top').scrollIntoView({ block: 'center' });
+};
+$('lines').textContent = EXAMPLES.premiere.trim().split('\n').length;
 
 // ---- start ----
-const begin = (d = {}) => {
+const fromLink = async () => {
+  const h = new URLSearchParams(location.hash.slice(1));
+  try {
+    if (h.has('code')) return { code: await unzip(h.get('code')), pick: 'mine', go: true };
+  } catch {
+    /* a broken link opens the page as usual */
+  }
+  return EXAMPLES[h.get('try')] ? { code: EXAMPLES[h.get('try')], pick: h.get('try'), go: true } : null;
+};
+const begin = async (d = {}) => {
+  const l = await fromLink();
   let code = d.code,
-    pick = d.pick;
+    k = d.pick;
   try {
     code ??= localStorage.getItem('curtain-code');
-    pick ??= localStorage.getItem('curtain-pick');
+    k ??= localStorage.getItem('curtain-pick');
   } catch {
     /* fine */
   }
-  if (pick === 'mine') $('pick').options[LIST.length].hidden = false;
+  if (l) ({ code, pick: k } = l);
   if (code == null || !code.trim()) {
-    pick = LIST[0][0];
-    code = EXAMPLES[pick];
+    k = 'jewels';
+    code = EXAMPLES[k];
   }
-  $('pick').value = pick || LIST[0][0];
   src.value = code;
+  choose(k || 'mine');
   paint();
-  run();
+  // The editor's film waits until you scroll to it, so the stage gets the whole graphics card.
+  const near = new IntersectionObserver((x) => {
+    if (!x.some((y) => y.isIntersecting)) return;
+    near.disconnect();
+    run();
+  });
+  near.observe($('stage'));
+  if (l) $('try').scrollIntoView();
+  const name = new URLSearchParams(location.search).get('name')?.slice(0, 16);
+  if (name) $('name').value = name;
+  raise(name);
 };
+addEventListener('hashchange', async () => {
+  const l = await fromLink();
+  if (!l) return;
+  src.value = l.code;
+  choose(l.pick);
+  reset();
+  run();
+  $('try').scrollIntoView();
+});
 const hot = window.claude?.hot;
-hot?.snapshot?.(() => ({ code: src.value, pick: $('pick').value }));
+hot?.snapshot?.(() => ({ code: src.value, pick }));
 if (hot?.ready) hot.ready(begin);
 else begin(hot?.data ?? {});

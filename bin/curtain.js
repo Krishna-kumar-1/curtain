@@ -93,7 +93,14 @@ const need = (r) => {
   return r;
 };
 const io = (args) => ({
-  print: (s, fd) => fs.writeSync(fd === 2 ? 2 : 1, s),
+  print: (s, fd) => {
+    try {
+      fs.writeSync(fd === 2 ? 2 : 1, s);
+    } catch (e) {
+      if (e.code === 'EPIPE') process.exit(0); // the reader, such as `head`, has seen enough
+      throw e;
+    }
+  },
   bytes: (b) => {
     let o = 0;
     while (o < b.length) o += fs.writeSync(1, b, o);

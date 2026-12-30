@@ -101,13 +101,36 @@ test "hurt never goes below zero" {
 }
 ```
 
+Values can travel in groups, loops can step, and one call copies a value with changes:
+
+```curtain
+struct Point { x: f32 = 0, y: f32 = 0 }
+
+fn ends(xs: [i32]) -> (i32, i32) = (xs[0], xs[xs.len() - 1])
+
+fn main() {
+  let (low, high) = ends([1, 5, 9])
+  let pair = ("a", 1)
+  print(low, high, pair.0, pair.1)
+  for i in 0..10 step 2 { print(i) }
+  var count: Map<str, i32> = Map()
+  for w in "to be or not to be".words() { count.change(w, 0, |mut n| n += 1) }
+  for word, n in count { print(word, n) }
+  print(Point(1, 2).with(y: 9))
+
+  let saved = to_json(Point(3, 4))                 // {"x":3.0,"y":4.0}
+  let back = from_json(saved) ?? Point()           // or: let p: Point = from_json(text)?
+  print(back.x, today().iso())
+}
+```
+
 ## Always available
 
 - Output and input: `print(a, b)` adds spaces and a new line, `write(s)` doesn't, `eprint`, `panic(msg)`, `read_line() -> str?`, `args() -> [str]`, `read_file(path) -> str?`, `write_file(path, text) -> bool`, `now() -> f64` seconds.
-- Lists: `len push pop insert(at, v) remove(at) swap(i, j) clear first last get(i) is_empty contains index_of map filter reduce(start, f) each any all find sort sorted sort_by(|a, b| a < b) reversed sum max_of min_of copy`, slices `xs[1..3]`, `xs[2..]`, joins `a + b`, `xs += ys`. Make: `fill(n, value)`, `range(n)`. `pop first last get find max_of min_of` return optional values.
+- Lists: `len push pop insert(at, v) remove(at) swap(i, j) clear first last get(i) is_empty contains index_of map filter reduce(start, f) each any all find sort sorted sort_by(|a, b| a < b) reversed sum max_of min_of copy sort_key(|x| x.age) group_by(key) unique zip chunks(n) flat_map count max_by min_by update(|mut x| ...)`, slices `xs[1..3]`, `xs[2..]`, joins `a + b`, `xs += ys`. Make: `fill(n, value)`, `range(n)`. `pop first last get find max_of min_of` return optional values.
 - Text: `len chars words lines split(sep) join(sep) trim upper lower contains find replace(a, b) starts_with ends_with repeat(n) parse_int parse_float bytes`, `s[0..3]`, `str(x)`, `text(bytes)`. `s[i]` is a byte; compare it with `'a'`.
 - Optional: `o ?? fallback`, `o.is_some()`, `o.is_none()`, `o.unwrap()`, `match`.
-- Map<K, V>: `set get(k) has delete keys values len`. Random: `var r = Rng(seed)`, `r.float()`, `r.between(a, b)`, `r.below(n)`, `r.normal()`.
+- Map<K, V>: `set get(k) has delete keys values len change(key, start, |mut v| ...)`. JSON: `to_json(anything)`, `from_json(text)`. Dates: `today()`, `date_of(seconds)`, `d.iso()`, `d.long_date()`, `d.clock_time()`. Random: `var r = Rng(seed)`, `r.float()`, `r.between(a, b)`, `r.below(n)`, `r.normal()`.
 - Maths: `sin cos tan asin acos atan atan2 exp log log2 pow sqrt abs min max floor ceil round fract mod sign clamp mix step smoothstep tanh PI TAU`. Units: `90deg`, `250ms`, `2s`, `440hz`.
 - Vectors: `vec3(1, 2, 3)`, `vec3(0)`, `.x .y .z .xy .zyx`, `+ - * /`, `dot cross length distance normalize reflect refract`. `rotate(vec2, angle)`.
 - Speed: `par_map(n, |i| value)` fills a list using every core and SIMD lane. The body may read outside values but only returns its own.
@@ -134,10 +157,14 @@ fn world(p: vec3, t: f32) -> Surf {
 fn sound(t: f32) -> f32 = pluck(fract(t / 1.0472), 0.0, note(60.0)) * 0.4
 ```
 
-- Required: `film "Title" { size: 1280x720, fps: 30, length: 6s }`, `camera(t) -> Camera`, `world(p, t) -> Surf`. Optional: `sky(dir, t) -> vec3`, `backdrop(dir, t) -> vec3`, `haze(t) -> f32`, `sun(t) -> Sun`, `lamp(t) -> Lamp`, `sound(t) -> f32` between -1 and 1.
+- Required: `film "Title" { size: 1280x720, fps: 30, length: 6s }`, `camera(t) -> Camera`, `world(p, t) -> Surf`. Optional: `sky(dir, t) -> vec3`, `backdrop(dir, t) -> vec3`, `haze(t) -> f32`, `sun(t) -> Sun`, `lamp(t) -> Lamp` or `lamps(t) -> Lamps` (up to four), `mist(p, t) -> Mist` for smoke, fog and fire, `sound(t) -> f32` between -1 and 1, `overlay(color, at, t) -> vec3` for titles on top of the picture.
 - `Camera(from, at, lens: 40deg, focus: 0, blur: 0)`, or `orbit(at, radius, angle, height, lens, blur)`. `Sun(dir, color, soft)`. `Lamp(at, color, size)`.
 - Shapes, giving f32: `sphere(p, r)`, `box(p, half_size, round)`, `torus(p, ring, tube)`, `capsule(p, a, b, r)`, `limb(p, a, b, r1, r2)`, `cylinder(p, r, half_height, round)`, `cone(p, r, height)`, `ellipsoid(p, radii)`, `ground(p, height)`.
 - `shape.paint(color, rough: 0.6, metal: 0, glow: 0, coat: 0)` gives a Surf. Colours: `rgb(0xff8800)`, `rainbow(x)`, or a vec3. `glow: 5` makes it shine.
+- Realistic materials: `shape.of(gold())`. There are `gold silver copper chrome iron glass(tint) water() diamond() plastic(c) rubber(c) porcelain(c) car_paint(c) velvet(c) cloth(c) neon(c, power) wood(p) marble(p, base, vein) concrete(p) asphalt(p, wet)`. Your own: `Mat(color, rough, metal, glow, coat, clear, bend, fuzz)`, where `clear: 1` is see-through.
+- Realistic light, inside your own `sky`: `studio(dir)` for products, `daylight(dir, sun)` with `sunlight(dir)` for outdoors, `night(dir)`, `clouds(behind, dir, sun, t)`, `kelvin(3200)` for lamp colours. `cove(p)` is a studio floor that curves up into a wall.
+- 3D text, pictures and models are made once at the top level: `const TITLE = letters("नमस्ते")` then `text3d(p, TITLE, depth: 0.3)`; `const WALL = photo("wall.jpg")` then `WALL.at(p.xy)`; `const FOX = model("fox.glb")` then `model3d(p, FOX, size: 2)`. A capital letter is 1 tall.
+- For the most realistic picture render with `ctn film file --look film`. Good film: few objects, one strong light, `blur: 0.03` on the camera, colours below 0.8.
 - Combine Surfs: `a | b` both, `a - distance` cut a hole, `a & distance` keep the overlap, `a.blend(b, 0.2)` melt together. For plain distances use `min`, `max(a, -hole)`, `blend(a, b, k)`.
 - Move space: `spin_x(p, angle)`, `spin_y`, `spin_z`, `mirror_x(p)`, `tile(p.x, every)` with `tile_id`, `ring(p, count)` for copies in a circle.
 - Texture: `noise(p)`, `fbm(p)`, `rand(x)`. Timing: `during(t, 1.0, 2.5)` goes 0 to 1 smoothly, `ease`, `ease_in`, `ease_out`, `bounce`.

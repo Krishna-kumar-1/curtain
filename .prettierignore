@@ -1,4 +1,4 @@
-playground/dist
+site/dist
 bench/results.json
 editors/vscode/dist
 *.md

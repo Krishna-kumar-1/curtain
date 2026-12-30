@@ -58,7 +58,7 @@ for (const f of [
   if (!fs.existsSync(path.join(root, f))) continue;
   const md = fs.readFileSync(path.join(root, f), 'utf8');
   let k = 0;
-  for (const m of md.matchAll(/```curtain\n([\s\S]*?)```/g)) one(`${f}#${++k}`, m[1]);
+  for (const m of md.matchAll(/```(?:curtain|rust)\n([\s\S]*?)```/g)) one(`${f}#${++k}`, m[1]);
 }
 for (const f of fs.readdirSync(path.join(root, 'examples')))
   if (f.endsWith('.ctn') && !process.argv.includes('--quick'))

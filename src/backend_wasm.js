@@ -1543,7 +1543,8 @@ export function emitWasm(prog, opt = {}) {
           a.i32(1).call(H.now);
           return;
         case 'zone':
-          a.i32(2).call(H.now).op('i32.trunc_sat_f64_s');
+          a.i32(2).call(H.now);
+          a.c.push(0xfc, 2); // to a whole number
           return;
         case 'str2f': {
           const p = place(x[0]);

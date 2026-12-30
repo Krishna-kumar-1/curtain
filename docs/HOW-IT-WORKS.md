@@ -40,7 +40,8 @@ Every value has one owner, and the owner frees it at the end of its block. Assig
 - No packages, no package manager, no debugger, no network or threads beyond `par_map`.
 - Structs can't hold functions, and there are no interfaces or traits.
 - `grad` doesn't cover vectors, `par_map` or gradients of gradients.
-- Films are built from shape functions. There is no import of 3D models, no rigged characters, no text in 3D, no physics engine and no image textures.
+- Films are built from shape functions. Models are turned into a grid of distances, so very fine detail gets softer. There are no rigged characters and no physics engine.
+- 3D text uses [HarfBuzz](https://harfbuzz.github.io) to join letters correctly and the Poppins font (SIL Open Font License). Both are in `vendor/`; they are the only code and data here that Curtain didn't write itself.
 - Apps run in a browser or as a saved web page. They don't store data between visits, and there is no store-ready iPhone or Android package.
 - The Windows and Mac programs are cross-compiled; they have not been run on those systems yet.
 - Nothing here has had a security review.

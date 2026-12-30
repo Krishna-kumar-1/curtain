@@ -5,6 +5,8 @@ use film
 film "Premiere" { size: 1280x720, fps: 30, length: 10s, samples: 48, exposure: 1.15, glare: 0.1 }
 
 const TITLE = letters("Curtain")
+// Long names get smaller, so they always fit on the stage.
+const SIZE = min(1.35, 6.2 / (f32(TITLE.w) / f32(TITLE.detail)))
 
 // 0 is closed, 1 is wide open. It closes again before the end, so the film loops.
 fn open(t: f32) -> f32 = during(t, 0.4, 3.4) * (1.0 - during(t, 8.0, 9.9))
@@ -29,7 +31,7 @@ fn lamps(t: f32) -> Lamps = Lamps(
 
 fn world(p: vec3, t: f32) -> Surf = drapes(p, t) | floor_(p) | back(p) | name(p)
 
-fn name(p: vec3) -> Surf = text3d((p - vec3(0, 1.32, 0)) / 1.12, TITLE, depth: 0.42, round: 0.035).of(gold(0.2)).grown(1.12)
+fn name(p: vec3) -> Surf = text3d((p - vec3(0, 0.62 + SIZE * 0.62, 0)) / SIZE, TITLE, depth: 0.42, round: 0.035).of(gold(0.2)).grown(SIZE)
 fn grown(s: Surf, by: f32) -> Surf = s.with(d: s.d * by)
 
 fn floor_(p: vec3) -> Surf {

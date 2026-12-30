@@ -56,7 +56,7 @@ fs.writeFileSync(
   'results.json',
   JSON.stringify(
     {
-      note: `Best of five runs on ${os.cpus().length} cores of an ${cpu.replace(/\(R\)/g, '')}. C with Clang -O3, ${v('rustc').split(' ').slice(0, 2).join(' ')}, ${v('go', ['version']).split(' ')[2]}, Node ${process.version}, ${v('python3')}. The Mandelbrot is one simple loop in every language; Curtain's par_map spreads it over both cores and the SIMD lanes by itself, which the others would need extra code or libraries for. Python ran part of the work and its time is scaled up, except for sorting, where its built-in sort is C.`,
+      note: `Best of five runs on ${os.cpus().length} cores of an ${cpu.replace(/\(R\)/g, '')}. C with Clang -O3, ${v('rustc').split(' ').slice(0, 2).join(' ')}, ${v('go', ['version']).split(' ')[2]}, Node ${process.version}, ${v('python3')}. The Mandelbrot is one simple loop in every language; Curtain's par_map spreads it over both cores and the SIMD lanes by itself, which the others would need extra code or libraries for. Sorting uses the sort that comes with each language. Python ran part of the work and its time is scaled up, except for sorting, where its built-in sort is C.`,
       tests,
     },
     null,

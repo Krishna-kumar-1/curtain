@@ -1,4 +1,4 @@
 .curtain/
 node_modules/
 dist/
-playground/dist/
+site/dist/

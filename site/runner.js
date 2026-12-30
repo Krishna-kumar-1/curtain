@@ -1,5 +1,5 @@
 // Runs a compiled program away from the page, so an endless loop can be stopped.
-import { load, Panic } from './src/wasm_host.js';
+import { load, Panic } from '../src/wasm_host.js';
 let buf = '',
   last = 0;
 const flush = () => {

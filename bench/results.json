@@ -1,32 +1,32 @@
 {
- "note": "Best of five runs on 2 cores of an Intel Xeon Processor @ 2.10GHz. C with Clang -O3, rustc 1.100.1, go1.27.5, Node v22.24.0, Python 3.13.18. The Mandelbrot is one simple loop in every language; Curtain's par_map spreads it over both cores and the SIMD lanes by itself, which the others would need extra code or libraries for. Python ran part of the work and its time is scaled up, except for sorting, where its built-in sort is C.",
+ "note": "Best of five runs on 2 cores of an Intel Xeon Processor @ 2.10GHz. C with Clang -O3, rustc 1.100.1, go1.27.5, Node v22.24.0, Python 3.13.18. The Mandelbrot is one simple loop in every language; Curtain's par_map spreads it over both cores and the SIMD lanes by itself, which the others would need extra code or libraries for. Sorting uses the sort that comes with each language. Python ran part of the work and its time is scaled up, except for sorting, where its built-in sort is C.",
  "tests": [
   {
    "name": "Function calls: fib(40)",
    "rows": [
     [
      "Curtain",
-     297.9
+     355.1
     ],
     [
      "C",
-     330.5
+     425.5
     ],
     [
      "Rust",
-     290.6
+     360.6
     ],
     [
      "Go",
-     490.6
+     556.9
     ],
     [
      "JavaScript",
-     971.4
+     1099
     ],
     [
      "Python",
-     9432.5
+     11274.6
     ]
    ]
   },
@@ -35,27 +35,27 @@
    "rows": [
     [
      "Curtain",
-     113.3
+     135.3
     ],
     [
      "C",
-     72.2
+     101.3
     ],
     [
      "Rust",
-     67.9
+     79.7
     ],
     [
      "Go",
-     89.1
+     121
     ],
     [
      "JavaScript",
-     150.3
+     175.5
     ],
     [
      "Python",
-     7686.3
+     8706.3
     ]
    ]
   },
@@ -64,27 +64,27 @@
    "rows": [
     [
      "Curtain",
-     292.4
+     59.7
     ],
     [
      "C",
-     404.4
+     489.7
     ],
     [
      "Rust",
-     50
+     58.8
     ],
     [
      "Go",
-     262.2
+     305.2
     ],
     [
      "JavaScript",
-     213.3
+     255.2
     ],
     [
      "Python",
-     1145
+     1115
     ]
    ]
   },
@@ -93,27 +93,27 @@
    "rows": [
     [
      "Curtain",
-     66.1
+     66.9
     ],
     [
      "C",
-     652.3
+     795.9
     ],
     [
      "Rust",
-     859.4
+     1083.2
     ],
     [
      "Go",
-     687
+     864.4
     ],
     [
      "JavaScript",
-     662.3
+     911.1
     ],
     [
      "Python",
-     19414
+     25989.3
     ]
    ]
   }
