@@ -1,10 +1,56 @@
 {
-  "name": "curtain-lang", "displayName": "Curtain", "description": "Colours, brackets and live mistakes for the Curtain language", "version": "0.1.0", "publisher": "curtain", "license": "MIT",
-  "engines": { "vscode": "^1.75.0" }, "categories": ["Programming Languages"], "main": "./extension.js", "activationEvents": ["onLanguage:curtain"],
+  "name": "curtain-lang",
+  "displayName": "Curtain",
+  "description": "Colours, brackets and live mistakes for the Curtain language",
+  "version": "0.1.0",
+  "publisher": "curtain",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:curtain"
+  ],
   "contributes": {
-    "languages": [{ "id": "curtain", "aliases": ["Curtain"], "extensions": [".ctn", ".curtain"], "configuration": "./language-configuration.json" }],
-    "grammars": [{ "language": "curtain", "scopeName": "source.curtain", "path": "./syntaxes/curtain.tmLanguage.json" }],
-    "commands": [{ "command": "curtain.run", "title": "Curtain: Run this file" }],
-    "configuration": { "title": "Curtain", "properties": { "curtain.command": { "type": "string", "default": "ctn", "description": "How to start the Curtain compiler" } } }
+    "languages": [
+      {
+        "id": "curtain",
+        "aliases": [
+          "Curtain"
+        ],
+        "extensions": [
+          ".ctn",
+          ".curtain"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "curtain",
+        "scopeName": "source.curtain",
+        "path": "./syntaxes/curtain.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "curtain.run",
+        "title": "Curtain: Run this file"
+      }
+    ],
+    "configuration": {
+      "title": "Curtain",
+      "properties": {
+        "curtain.command": {
+          "type": "string",
+          "default": "ctn",
+          "description": "How to start the Curtain compiler"
+        }
+      }
+    }
   }
 }

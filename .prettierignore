@@ -1,0 +1,5 @@
+playground/dist
+bench/results.json
+editors/vscode/dist
+*.md
+*.html

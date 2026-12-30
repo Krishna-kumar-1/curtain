@@ -6,74 +6,551 @@ import { filmView, FILM_CSS } from './web/player.js';
 import { appView, APP_CSS } from './web/app.js';
 import { STD, EXAMPLES, GUIDE, BENCH } from './data.js';
 
-const $ = (id) => document.getElementById(id); const src = $('src'), hl = $('hl'), gut = $('gut'), info = $('info'), stage = $('stage'), under = $('under'), state = $('state');
-const css = document.createElement('style'); css.textContent = FILM_CSS + APP_CSS; document.head.append(css);
-const load = (p) => (STD[p] ? { file: `std/${p}.ctn`, src: STD[p], std: true } : null); const FILE = 'main.ctn';
-const LIST = [['opening_night', 'Film: Opening Night'], ['donut', 'Film: Donut'], ['first_film', 'Film: Bouncing ball'], ['tour', 'Program: Quick tour'], ['spiral', 'AI: Train a neural network'], ['expenses', 'App: Expenses'], ['counter', 'App: Counter'], ['hello', 'Program: Hello']].filter(([k]) => EXAMPLES[k]);
-for (const [k, n] of LIST) $('pick').add(new Option(n, k)); $('pick').add(new Option('My code', 'mine')); $('pick').options[LIST.length].hidden = true;
-let last = null, view = null, worker = null, timer = 0, sched = 0, shown = '';
+const $ = (id) => document.getElementById(id);
+const src = $('src'),
+  hl = $('hl'),
+  gut = $('gut'),
+  info = $('info'),
+  stage = $('stage'),
+  under = $('under'),
+  state = $('state');
+const css = document.createElement('style');
+css.textContent = FILM_CSS + APP_CSS;
+document.head.append(css);
+const load = (p) => (STD[p] ? { file: `std/${p}.ctn`, src: STD[p], std: true } : null);
+const FILE = 'main.ctn';
+const LIST = [
+  ['opening_night', 'Film: Opening Night'],
+  ['donut', 'Film: Donut'],
+  ['first_film', 'Film: Bouncing ball'],
+  ['tour', 'Program: Quick tour'],
+  ['spiral', 'AI: Train a neural network'],
+  ['expenses', 'App: Expenses'],
+  ['counter', 'App: Counter'],
+  ['hello', 'Program: Hello'],
+].filter(([k]) => EXAMPLES[k]);
+for (const [k, n] of LIST) $('pick').add(new Option(n, k));
+$('pick').add(new Option('My code', 'mine'));
+$('pick').options[LIST.length].hidden = true;
+let last = null,
+  view = null,
+  worker = null,
+  timer = 0,
+  sched = 0,
+  shown = '';
 
 // ---- editor ----
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function paint(errs = []) {
-  const s = src.value; let toks = []; try { toks = lex(s, FILE); } catch { /* half-typed text: show it plain */ } const out = []; let at = 0; const marks = errs.map((e) => [e.pos, e.pos + e.length]);
-  const put = (a, b, cls) => { if (a >= b) return; const m = marks.find(([x, y]) => x < b && y > a); const h = esc(s.slice(a, b)); out.push(cls || m ? `<span class="${cls || ''}${m ? ' err' : ''}">${h}</span>` : h); }; const gap = (a, b) => { const g = s.slice(a, b); let k = 0; for (const m of g.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g)) { put(a + k, a + m.index); out.push(`<span class="t-com">${esc(m[0])}</span>`); k = m.index + m[0].length; } put(a + k, b); };
-  toks.forEach((t, i) => { if (t.k === 'eof') return; gap(at, t.pos); const n = toks[i + 1]; const c = t.k === 'str' ? 't-str' : t.k === 'int' || t.k === 'float' || t.k === 'size' ? 't-num' : t.k === 'kw' || (['film', 'test', 'op'].includes(t.v) && t.nl && n?.k !== 'op') ? 't-kw' : t.k === 'id' ? (PRIMS.includes(t.v) || /^[A-Z][a-z]/.test(t.v) ? 't-ty' : n?.v === '(' ? 't-fn' : '') : ''; put(t.pos, t.end, c); at = t.end; }); gap(at, s.length);
-  hl.innerHTML = out.join('') + '\n'; const bad = new Set(errs.map((e) => e.line)); gut.innerHTML = s.split('\n').map((_, i) => (bad.has(i + 1) ? `<b>${i + 1}</b>` : i + 1)).join('\n');
+  const s = src.value;
+  let toks = [];
+  try {
+    toks = lex(s, FILE);
+  } catch {
+    /* half-typed text: show it plain */
+  }
+  const out = [];
+  let at = 0;
+  const marks = errs.map((e) => [e.pos, e.pos + e.length]);
+  const put = (a, b, cls) => {
+    if (a >= b) return;
+    const m = marks.find(([x, y]) => x < b && y > a);
+    const h = esc(s.slice(a, b));
+    out.push(cls || m ? `<span class="${cls || ''}${m ? ' err' : ''}">${h}</span>` : h);
+  };
+  const gap = (a, b) => {
+    const g = s.slice(a, b);
+    let k = 0;
+    for (const m of g.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g)) {
+      put(a + k, a + m.index);
+      out.push(`<span class="t-com">${esc(m[0])}</span>`);
+      k = m.index + m[0].length;
+    }
+    put(a + k, b);
+  };
+  toks.forEach((t, i) => {
+    if (t.k === 'eof') return;
+    gap(at, t.pos);
+    const n = toks[i + 1];
+    const c =
+      t.k === 'str'
+        ? 't-str'
+        : t.k === 'int' || t.k === 'float' || t.k === 'size'
+          ? 't-num'
+          : t.k === 'kw' || (['film', 'test', 'op'].includes(t.v) && t.nl && n?.k !== 'op')
+            ? 't-kw'
+            : t.k === 'id'
+              ? PRIMS.includes(t.v) || /^[A-Z][a-z]/.test(t.v)
+                ? 't-ty'
+                : n?.v === '('
+                  ? 't-fn'
+                  : ''
+              : '';
+    put(t.pos, t.end, c);
+    at = t.end;
+  });
+  gap(at, s.length);
+  hl.innerHTML = out.join('') + '\n';
+  const bad = new Set(errs.map((e) => e.line));
+  gut.innerHTML = s
+    .split('\n')
+    .map((_, i) => (bad.has(i + 1) ? `<b>${i + 1}</b>` : i + 1))
+    .join('\n');
 }
-const insert = (t) => { if (!document.execCommand('insertText', false, t)) { src.setRangeText(t, src.selectionStart, src.selectionEnd, 'end'); src.dispatchEvent(new Event('input')); } };
+const insert = (t) => {
+  if (!document.execCommand('insertText', false, t)) {
+    src.setRangeText(t, src.selectionStart, src.selectionEnd, 'end');
+    src.dispatchEvent(new Event('input'));
+  }
+};
 src.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(true); return; }
-  if (e.key === 'Tab' && !e.shiftKey && src.selectionStart === src.selectionEnd && !tabOut) { e.preventDefault(); insert('  '); } tabOut = e.key === 'Escape';
-  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); const l = src.value.slice(0, src.selectionStart).split('\n').pop(); const pad = /^ */.exec(l)[0] + (/[{([]\s*$/.test(l) ? '  ' : ''); insert('\n' + pad); }
-}); let tabOut = false;
-src.addEventListener('input', () => { paint(); keep(); clearTimeout(timer); timer = setTimeout(live, 280); }); document.addEventListener('selectionchange', () => { if (document.activeElement === src && last?.ck && !last.errors) { clearTimeout(sched); sched = setTimeout(who, 120); } });
-const keep = () => { try { localStorage.setItem('curtain-code', src.value); localStorage.setItem('curtain-pick', $('pick').value); } catch { /* private window */ } };
-const posOf = (e) => { const ls = src.value.split('\n'); let p = 0; for (let i = 0; i < e.line - 1; i++) p += ls[i].length + 1; return p + e.col - 1; };
-const jump = (line, col = 1) => { const p = posOf({ line, col }); src.focus(); src.setSelectionRange(p, p); $('ed').scrollTop = Math.max(0, line * parseFloat(getComputedStyle($('ed')).lineHeight) - 120); };
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    run(true);
+    return;
+  }
+  if (e.key === 'Tab' && !e.shiftKey && src.selectionStart === src.selectionEnd && !tabOut) {
+    e.preventDefault();
+    insert('  ');
+  }
+  tabOut = e.key === 'Escape';
+  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    const l = src.value.slice(0, src.selectionStart).split('\n').pop();
+    const pad = /^ */.exec(l)[0] + (/[{([]\s*$/.test(l) ? '  ' : '');
+    insert('\n' + pad);
+  }
+});
+let tabOut = false;
+src.addEventListener('input', () => {
+  paint();
+  keep();
+  clearTimeout(timer);
+  timer = setTimeout(live, 280);
+});
+document.addEventListener('selectionchange', () => {
+  if (document.activeElement === src && last?.ck && !last.errors) {
+    clearTimeout(sched);
+    sched = setTimeout(who, 120);
+  }
+});
+const keep = () => {
+  try {
+    localStorage.setItem('curtain-code', src.value);
+    localStorage.setItem('curtain-pick', $('pick').value);
+  } catch {
+    /* private window */
+  }
+};
+const posOf = (e) => {
+  const ls = src.value.split('\n');
+  let p = 0;
+  for (let i = 0; i < e.line - 1; i++) p += ls[i].length + 1;
+  return p + e.col - 1;
+};
+const jump = (line, col = 1) => {
+  const p = posOf({ line, col });
+  src.focus();
+  src.setSelectionRange(p, p);
+  $('ed').scrollTop = Math.max(0, line * parseFloat(getComputedStyle($('ed')).lineHeight) - 120);
+};
 
 // ---- checking while you type ----
-const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const mk = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
 function live() {
-  const t0 = performance.now(); let r; try { r = compileWeb(FILE, src.value, load, kindOf(src.value) === 'program' && !/^fn main\b/m.test(src.value) ? undefined : undefined); } catch (e) { state.textContent = 'compiler problem'; info.replaceChildren(mk('div', '', `The compiler itself failed: ${e.message}`)); console.error(e); return null; }
-  r.ms = performance.now() - t0; last = r; const errs = (r.errors || []).filter((e) => e.file === FILE).map((e) => ({ ...e, pos: posOf(e) })); paint(errs); info.replaceChildren(); $('test').hidden = !/^test "/m.test(src.value);
-  if (r.errors) { state.textContent = `${r.errors.length} mistake${r.errors.length > 1 ? 's' : ''}`; for (const e of r.errors.slice(0, 8)) { const d = mk('div', 'e'); const a = mk('button', 'lk', `Line ${e.line}: ${e.message}`); a.onclick = () => jump(e.line, e.col); d.append(a); if (e.hint) d.append(mk('span', '', e.hint)); if (e.note) d.append(mk('span', '', e.note)); if (e.fix && e.fix.file === FILE) { const b = mk('button', 'btn', 'Fix it'); b.onclick = () => { src.focus(); src.setSelectionRange(e.fix.pos, e.fix.end); insert(e.fix.text); }; d.append(b); } info.append(d); } return r; }
-  state.textContent = `Compiled in ${r.ms.toFixed(0)} ms`; for (const w of (r.warnings || []).slice(0, 3)) { const a = mk('button', 'lk', `Line ${w.line}: ${w.message}`); a.onclick = () => jump(w.line, w.col); info.append(a); } who(); if (r.kind === 'film' && view?.kind === 'film') view.set(film(r)); return r;
+  const t0 = performance.now();
+  let r;
+  try {
+    r = compileWeb(
+      FILE,
+      src.value,
+      load,
+      kindOf(src.value) === 'program' && !/^fn main\b/m.test(src.value) ? undefined : undefined,
+    );
+  } catch (e) {
+    state.textContent = 'compiler problem';
+    info.replaceChildren(mk('div', '', `The compiler itself failed: ${e.message}`));
+    console.error(e);
+    return null;
+  }
+  r.ms = performance.now() - t0;
+  last = r;
+  const errs = (r.errors || []).filter((e) => e.file === FILE).map((e) => ({ ...e, pos: posOf(e) }));
+  paint(errs);
+  info.replaceChildren();
+  $('test').hidden = !/^test "/m.test(src.value);
+  if (r.errors) {
+    state.textContent = `${r.errors.length} mistake${r.errors.length > 1 ? 's' : ''}`;
+    for (const e of r.errors.slice(0, 8)) {
+      const d = mk('div', 'e');
+      const a = mk('button', 'lk', `Line ${e.line}: ${e.message}`);
+      a.onclick = () => jump(e.line, e.col);
+      d.append(a);
+      if (e.hint) d.append(mk('span', '', e.hint));
+      if (e.note) d.append(mk('span', '', e.note));
+      if (e.fix && e.fix.file === FILE) {
+        const b = mk('button', 'btn', 'Fix it');
+        b.onclick = () => {
+          src.focus();
+          src.setSelectionRange(e.fix.pos, e.fix.end);
+          insert(e.fix.text);
+        };
+        d.append(b);
+      }
+      info.append(d);
+    }
+    return r;
+  }
+  state.textContent = `Compiled in ${r.ms.toFixed(0)} ms`;
+  for (const w of (r.warnings || []).slice(0, 3)) {
+    const a = mk('button', 'lk', `Line ${w.line}: ${w.message}`);
+    a.onclick = () => jump(w.line, w.col);
+    info.append(a);
+  }
+  who();
+  if (r.kind === 'film' && view?.kind === 'film') view.set(film(r));
+  return r;
 }
 // Which other parts depend on the thing under the cursor?
 function who() {
-  const ck = last?.ck; if (!ck || last.errors) return; info.querySelector('.who')?.remove(); const p = src.selectionStart; const { own } = (last.graph ||= graph(ck)); const d = own.find((x) => x.tok.pos <= p && p <= x.end); if (!d) return; const l = impact(ck, [d]); const box = mk('div', 'who'); box.append(mk('span', '', l.length ? `Changing ${label(d)} affects: ` : `Nothing else depends on ${label(d)}.`)); l.slice(0, 12).forEach((x, i) => { if (i) box.append(', '); const b = mk('button', 'lk', x.what); b.style.display = 'inline'; b.onclick = () => jump(x.places[0].line, x.places[0].col); box.append(b); }); if (l.length > 12) box.append(` and ${l.length - 12} more`); info.append(box);
+  const ck = last?.ck;
+  if (!ck || last.errors) return;
+  info.querySelector('.who')?.remove();
+  const p = src.selectionStart;
+  const { own } = (last.graph ||= graph(ck));
+  const d = own.find((x) => x.tok.pos <= p && p <= x.end);
+  if (!d) return;
+  const l = impact(ck, [d]);
+  const box = mk('div', 'who');
+  box.append(
+    mk('span', '', l.length ? `Changing ${label(d)} affects: ` : `Nothing else depends on ${label(d)}.`),
+  );
+  l.slice(0, 12).forEach((x, i) => {
+    if (i) box.append(', ');
+    const b = mk('button', 'lk', x.what);
+    b.style.display = 'inline';
+    b.onclick = () => jump(x.places[0].line, x.places[0].col);
+    box.append(b);
+  });
+  if (l.length > 12) box.append(` and ${l.length - 12} more`);
+  info.append(box);
 }
 
 // ---- running ----
-const pcm = (s) => { let b; const i = loadWasm(new WebAssembly.Module(s.bytes), s.locs, { print() {}, bytes: (x) => { b = x; } }); i.exports.init(); i.exports.root0(); return Float32Array.from(new Int16Array(b.buffer, 0, b.length >> 1), (x) => x / 32768); };
+const pcm = (s) => {
+  let b;
+  const i = loadWasm(new WebAssembly.Module(s.bytes), s.locs, {
+    print() {},
+    bytes: (x) => {
+      b = x;
+    },
+  });
+  i.exports.init();
+  i.exports.root0();
+  return Float32Array.from(new Int16Array(b.buffer, 0, b.length >> 1), (x) => x / 32768);
+};
 const film = (r) => ({ info: r.info, shaders: r.shaders, sound: r.sound ? () => pcm(r.sound) : null });
-const reset = () => { view?.close?.(); view = null; worker?.terminate(); worker = null; $('stop').hidden = true; stage.replaceChildren(); under.textContent = ''; };
+const reset = () => {
+  view?.close?.();
+  view = null;
+  worker?.terminate();
+  worker = null;
+  $('stop').hidden = true;
+  stage.replaceChildren();
+  under.textContent = '';
+};
 function run(byHand, tests) {
-  clearTimeout(timer); const r = live(); if (!r || r.errors) { if (byHand && !stage.childNodes.length) under.textContent = 'Fix the marked mistakes first.'; return; } $('save').hidden = !downloads || tests;
-  if (r.kind === 'film' && !tests) { if (view?.kind === 'film') { view.set(film(r)); if (byHand) view.player.play(); return; } reset(); view = { kind: 'film', ...filmView(stage, film(r), { autoplay: !matchMedia('(prefers-reduced-motion: reduce)').matches, on: (s) => { if (s.res) under.textContent = `Playing at ${s.res[0]}×${s.res[1]}, matched to this device. Press the button for sound, or pause to sharpen the picture.`; else if (s.max) under.textContent = s.n < s.max ? `Film quality: ${s.n} of ${s.max} light paths per pixel` : 'Finished at film quality.'; } }) }; return; }
-  reset(); if (r.kind === 'app' && !tests) { let args = [], out = ''; const dec = new TextDecoder(); const i = loadWasm(new WebAssembly.Module(r.bytes), r.locs, { print: (s) => console.log(s), bytes: (b) => { out = dec.decode(b); }, get args() { return args; } }); i.exports.init(); view = { kind: 'app', ...appView(stage, (a) => { args = a; out = ''; i.exports.root0(); return out; }, { film: r.shaders && ((d) => filmView(d, film(r), { autoplay: true })), onError: (e) => { stage.replaceChildren(mk('pre', 'out', `panic: ${e.message}\n${e.at || ''}`)); } }) }; under.textContent = 'This app runs here now. The same file runs on phones, Windows, Mac and Linux.'; return; }
-  const pre = mk('pre', 'out'); stage.append(pre); let prog = r, names = null; if (tests) { const c = check(FILE, src.value, load, { tests: true }); const w = emitWasm(c.prog); names = c.prog.tests.map((t) => t.decl.name); prog = { bytes: w.bytes, locs: w.locs, run: names.map((_, i) => `root${i}`) }; } else prog = { ...r, run: ['root' + r.roots.indexOf('main')] };
-  const one = (k) => { if (names && k >= names.length) { $('stop').hidden = true; worker?.terminate(); worker = null; return; } const w = (worker = new Worker(new URL('runner.js', import.meta.url), { type: 'module' })); $('stop').hidden = false; const wait = setTimeout(() => { under.textContent = 'Still running.'; }, 3000);
-    w.onmessage = ({ data: m }) => { if (m.out) { pre.append(m.out); pre.scrollTop = pre.scrollHeight; } if ('done' in m || m.fail) { clearTimeout(wait); w.terminate(); $('stop').hidden = true; if (m.fail) { const l = /:(\d+):(\d+)$/.exec(m.at || ''); const b = mk('button', 'lk p', `${names ? `FAIL ${names[k]}\n` : ''}panic: ${m.fail}${l ? `\n  line ${l[1]}` : ''}${m.trace.map((x) => `\n  in ${x}`).join('')}\n`); if (l) b.onclick = () => jump(+l[1], +l[2]); pre.append(b); } else if (names) pre.append(`pass ${names[k]}\n`); if (names) one(k + 1); else under.textContent = m.fail ? 'Stopped by a panic. Click it to go to the line.' : `Ran in ${m.done.toFixed(0)} ms.`; } };
-    w.onerror = (e) => { clearTimeout(wait); pre.append(`Could not start: ${e.message || 'this browser blocked the worker'}`); }; w.postMessage({ bytes: prog.bytes, locs: prog.locs, run: names ? [`root${k}`] : prog.run }); }; one(0);
+  clearTimeout(timer);
+  const r = live();
+  if (!r || r.errors) {
+    if (byHand && !stage.childNodes.length) under.textContent = 'Fix the marked mistakes first.';
+    return;
+  }
+  $('save').hidden = !downloads || tests;
+  if (r.kind === 'film' && !tests) {
+    if (view?.kind === 'film') {
+      view.set(film(r));
+      if (byHand) view.player.play();
+      return;
+    }
+    reset();
+    view = {
+      kind: 'film',
+      ...filmView(stage, film(r), {
+        autoplay: !matchMedia('(prefers-reduced-motion: reduce)').matches,
+        on: (s) => {
+          if (s.res)
+            under.textContent = `Playing at ${s.res[0]}×${s.res[1]}, matched to this device. Press the button for sound, or pause to sharpen the picture.`;
+          else if (s.max)
+            under.textContent =
+              s.n < s.max
+                ? `Film quality: ${s.n} of ${s.max} light paths per pixel`
+                : 'Finished at film quality.';
+        },
+      }),
+    };
+    return;
+  }
+  reset();
+  if (r.kind === 'app' && !tests) {
+    let args = [],
+      out = '';
+    const dec = new TextDecoder();
+    const i = loadWasm(new WebAssembly.Module(r.bytes), r.locs, {
+      print: (s) => console.log(s),
+      bytes: (b) => {
+        out = dec.decode(b);
+      },
+      get args() {
+        return args;
+      },
+    });
+    i.exports.init();
+    view = {
+      kind: 'app',
+      ...appView(
+        stage,
+        (a) => {
+          args = a;
+          out = '';
+          i.exports.root0();
+          return out;
+        },
+        {
+          film: r.shaders && ((d) => filmView(d, film(r), { autoplay: true })),
+          onError: (e) => {
+            stage.replaceChildren(mk('pre', 'out', `panic: ${e.message}\n${e.at || ''}`));
+          },
+        },
+      ),
+    };
+    under.textContent = 'This app runs here now. The same file runs on phones, Windows, Mac and Linux.';
+    return;
+  }
+  const pre = mk('pre', 'out');
+  stage.append(pre);
+  let prog = r,
+    names = null;
+  if (tests) {
+    const c = check(FILE, src.value, load, { tests: true });
+    const w = emitWasm(c.prog);
+    names = c.prog.tests.map((t) => t.decl.name);
+    prog = { bytes: w.bytes, locs: w.locs, run: names.map((_, i) => `root${i}`) };
+  } else prog = { ...r, run: ['root' + r.roots.indexOf('main')] };
+  const one = (k) => {
+    if (names && k >= names.length) {
+      $('stop').hidden = true;
+      worker?.terminate();
+      worker = null;
+      return;
+    }
+    const w = (worker = new Worker(new URL('runner.js', import.meta.url), { type: 'module' }));
+    $('stop').hidden = false;
+    const wait = setTimeout(() => {
+      under.textContent = 'Still running.';
+    }, 3000);
+    w.onmessage = ({ data: m }) => {
+      if (m.out) {
+        pre.append(m.out);
+        pre.scrollTop = pre.scrollHeight;
+      }
+      if ('done' in m || m.fail) {
+        clearTimeout(wait);
+        w.terminate();
+        $('stop').hidden = true;
+        if (m.fail) {
+          const l = /:(\d+):(\d+)$/.exec(m.at || '');
+          const b = mk(
+            'button',
+            'lk p',
+            `${names ? `FAIL ${names[k]}\n` : ''}panic: ${m.fail}${l ? `\n  line ${l[1]}` : ''}${m.trace.map((x) => `\n  in ${x}`).join('')}\n`,
+          );
+          if (l) b.onclick = () => jump(+l[1], +l[2]);
+          pre.append(b);
+        } else if (names) pre.append(`pass ${names[k]}\n`);
+        if (names) one(k + 1);
+        else
+          under.textContent = m.fail
+            ? 'Stopped by a panic. Click it to go to the line.'
+            : `Ran in ${m.done.toFixed(0)} ms.`;
+      }
+    };
+    w.onerror = (e) => {
+      clearTimeout(wait);
+      pre.append(`Could not start: ${e.message || 'this browser blocked the worker'}`);
+    };
+    w.postMessage({ bytes: prog.bytes, locs: prog.locs, run: names ? [`root${k}`] : prog.run });
+  };
+  one(0);
 }
-$('run').onclick = () => run(true); $('test').onclick = () => run(true, true); $('stop').onclick = () => { worker?.terminate(); worker = null; $('stop').hidden = true; under.textContent = 'Stopped.'; };
-$('pick').onchange = () => { src.value = EXAMPLES[$('pick').value] ?? src.value; $('ed').scrollTop = 0; keep(); reset(); run(); };
+$('run').onclick = () => run(true);
+$('test').onclick = () => run(true, true);
+$('stop').onclick = () => {
+  worker?.terminate();
+  worker = null;
+  $('stop').hidden = true;
+  under.textContent = 'Stopped.';
+};
+$('pick').onchange = () => {
+  src.value = EXAMPLES[$('pick').value] ?? src.value;
+  $('ed').scrollTop = 0;
+  keep();
+  reset();
+  run();
+};
 
 // ---- extras that need the page's permissions ----
-let downloads = null; (async () => { downloads = await window.claude?.use?.('downloads'); if (downloads && last && !last.errors) $('save').hidden = false; })();
-$('save').onclick = async () => { try { const get = async (p) => (await fetch(new URL(`web/${p}`, import.meta.url))).text(); const files = Object.fromEntries(await Promise.all(['../src/wasm_host.js', 'player.js', 'app.js'].map(async (p) => [p, await get(p)]))); const o = webPage(FILE, src.value, load, (p) => files[p]); await downloads.save({ filename: `${(last.info?.title || $('pick').value || 'curtain').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`, data: new Blob([o.html], { type: 'text/html' }) }); state.textContent = 'Saved as one HTML file'; } catch (e) { if (e.code !== 'declined') state.textContent = 'The file wasn\'t saved'; } };
-let sample = null; (async () => { sample = await window.claude?.use?.('sample'); $('ask').hidden = !sample; })();
+let downloads = null;
+(async () => {
+  downloads = await window.claude?.use?.('downloads');
+  if (downloads && last && !last.errors) $('save').hidden = false;
+})();
+$('save').onclick = async () => {
+  try {
+    const get = async (p) => (await fetch(new URL(`web/${p}`, import.meta.url))).text();
+    const files = Object.fromEntries(
+      await Promise.all(['../src/wasm_host.js', 'player.js', 'app.js'].map(async (p) => [p, await get(p)])),
+    );
+    const o = webPage(FILE, src.value, load, (p) => files[p]);
+    await downloads.save({
+      filename: `${(last.info?.title || $('pick').value || 'curtain').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`,
+      data: new Blob([o.html], { type: 'text/html' }),
+    });
+    state.textContent = 'Saved as one HTML file';
+  } catch (e) {
+    if (e.code !== 'declined') state.textContent = "The file wasn't saved";
+  }
+};
+let sample = null;
+(async () => {
+  sample = await window.claude?.use?.('sample');
+  $('ask').hidden = !sample;
+})();
 $('askf').onsubmit = async (e) => {
-  e.preventDefault(); const want = $('want').value.trim(); if (!want || !sample) return; const b = $('askb'); b.disabled = true; const note = (t) => { $('askn').textContent = t; }; const code = (t) => (/```(?:curtain)?\n([\s\S]*?)(?:```|$)/.exec(t)?.[1] ?? '');
-  const talk = [{ role: 'user', content: `${GUIDE}\n\n---\nYou write Curtain programs. Follow the guide exactly and use only what it lists. Here is a larger film for reference:\n\n\`\`\`curtain\n${EXAMPLES.opening_night}\`\`\`\n\nWrite a complete Curtain file for this request. If it describes something to see, make a film with a good camera, light and colour. If it describes a tool, make an app. Otherwise make a program with \`main\`. Answer with one code block and nothing else.\n\nRequest: ${want}` }];
-  try { note('Claude is writing.'); for (let k = 0; k < 4; k++) { const a = await sample(talk, { cache: false, onText: ({ text }) => { const c = code(text); if (c) { src.value = c; paint(); } } }); const c = code(a.text); if (!c) { note('Claude answered without code. Try describing it another way.'); break; } $('pick').options[LIST.length].hidden = false; $('pick').value = 'mine'; src.value = c; keep(); const r = live(); if (r && !r.errors) { note(k ? `Done, after fixing ${k} round${k > 1 ? 's' : ''} of compiler errors.` : 'Done. It compiled the first time.'); reset(); run(); break; } if (k === 3) { note('It still has mistakes. They are marked in the code.'); break; } note('The compiler found mistakes. Claude is fixing them.'); talk.push({ role: 'assistant', content: a.text }, { role: 'user', content: `The compiler says:\n${JSON.stringify((r?.errors || []).slice(0, 8).map(({ line, message, source, hint }) => ({ line, message, source, hint })))}\n\nSend the whole corrected file in one code block.` }); } } catch (x) { note(x.code === 'rate_limited' ? 'You have reached your Claude limit for now. Try again later.' : x.code === 'not_granted' ? 'Claude wasn\'t given permission, so nothing was written.' : 'Claude couldn\'t answer just now. Try again.'); } b.disabled = false;
+  e.preventDefault();
+  const want = $('want').value.trim();
+  if (!want || !sample) return;
+  const b = $('askb');
+  b.disabled = true;
+  const note = (t) => {
+    $('askn').textContent = t;
+  };
+  const code = (t) => /```(?:curtain)?\n([\s\S]*?)(?:```|$)/.exec(t)?.[1] ?? '';
+  const talk = [
+    {
+      role: 'user',
+      content: `${GUIDE}\n\n---\nYou write Curtain programs. Follow the guide exactly and use only what it lists. Here is a larger film for reference:\n\n\`\`\`curtain\n${EXAMPLES.opening_night}\`\`\`\n\nWrite a complete Curtain file for this request. If it describes something to see, make a film with a good camera, light and colour. If it describes a tool, make an app. Otherwise make a program with \`main\`. Answer with one code block and nothing else.\n\nRequest: ${want}`,
+    },
+  ];
+  try {
+    note('Claude is writing.');
+    for (let k = 0; k < 4; k++) {
+      const a = await sample(talk, {
+        cache: false,
+        onText: ({ text }) => {
+          const c = code(text);
+          if (c) {
+            src.value = c;
+            paint();
+          }
+        },
+      });
+      const c = code(a.text);
+      if (!c) {
+        note('Claude answered without code. Try describing it another way.');
+        break;
+      }
+      $('pick').options[LIST.length].hidden = false;
+      $('pick').value = 'mine';
+      src.value = c;
+      keep();
+      const r = live();
+      if (r && !r.errors) {
+        note(
+          k
+            ? `Done, after fixing ${k} round${k > 1 ? 's' : ''} of compiler errors.`
+            : 'Done. It compiled the first time.',
+        );
+        reset();
+        run();
+        break;
+      }
+      if (k === 3) {
+        note('It still has mistakes. They are marked in the code.');
+        break;
+      }
+      note('The compiler found mistakes. Claude is fixing them.');
+      talk.push(
+        { role: 'assistant', content: a.text },
+        {
+          role: 'user',
+          content: `The compiler says:\n${JSON.stringify((r?.errors || []).slice(0, 8).map(({ line, message, source, hint }) => ({ line, message, source, hint })))}\n\nSend the whole corrected file in one code block.`,
+        },
+      );
+    }
+  } catch (x) {
+    note(
+      x.code === 'rate_limited'
+        ? 'You have reached your Claude limit for now. Try again later.'
+        : x.code === 'not_granted'
+          ? "Claude wasn't given permission, so nothing was written."
+          : "Claude couldn't answer just now. Try again.",
+    );
+  }
+  b.disabled = false;
 };
 
 // ---- speed ----
-if (BENCH) { $('speed').hidden = false; $('benchn').textContent = BENCH.note; for (const b of BENCH.tests) { const d = mk('div'); d.append(mk('h3', '', b.name)); const top = Math.max(...b.rows.map((r) => r[1])); for (const [n, ms] of b.rows) { const r = mk('div', 'r' + (/^Curtain/.test(n) ? ' me' : '')); const i = mk('i'); i.style.width = `${(ms / top) * 100}%`; const h = mk('span'); h.append(i); r.append(mk('span', '', n), h, mk('span', '', ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(ms < 10 ? 1 : 0)} ms`)); d.append(r); } $('bench').append(d); } }
+if (BENCH) {
+  $('speed').hidden = false;
+  $('benchn').textContent = BENCH.note;
+  for (const b of BENCH.tests) {
+    const d = mk('div');
+    d.append(mk('h3', '', b.name));
+    const top = Math.max(...b.rows.map((r) => r[1]));
+    for (const [n, ms] of b.rows) {
+      const r = mk('div', 'r' + (/^Curtain/.test(n) ? ' me' : ''));
+      const i = mk('i');
+      i.style.width = `${(ms / top) * 100}%`;
+      const h = mk('span');
+      h.append(i);
+      r.append(
+        mk('span', '', n),
+        h,
+        mk('span', '', ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(ms < 10 ? 1 : 0)} ms`),
+      );
+      d.append(r);
+    }
+    $('bench').append(d);
+  }
+}
 
 // ---- start ----
-const begin = (d = {}) => { let code = d.code, pick = d.pick; try { code ??= localStorage.getItem('curtain-code'); pick ??= localStorage.getItem('curtain-pick'); } catch { /* fine */ } if (pick === 'mine') $('pick').options[LIST.length].hidden = false; if (code == null || !code.trim()) { pick = LIST[0][0]; code = EXAMPLES[pick]; } $('pick').value = pick || LIST[0][0]; src.value = code; paint(); run(); };
-const hot = window.claude?.hot; hot?.snapshot?.(() => ({ code: src.value, pick: $('pick').value })); if (hot?.ready) hot.ready(begin); else begin(hot?.data ?? {});
+const begin = (d = {}) => {
+  let code = d.code,
+    pick = d.pick;
+  try {
+    code ??= localStorage.getItem('curtain-code');
+    pick ??= localStorage.getItem('curtain-pick');
+  } catch {
+    /* fine */
+  }
+  if (pick === 'mine') $('pick').options[LIST.length].hidden = false;
+  if (code == null || !code.trim()) {
+    pick = LIST[0][0];
+    code = EXAMPLES[pick];
+  }
+  $('pick').value = pick || LIST[0][0];
+  src.value = code;
+  paint();
+  run();
+};
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ code: src.value, pick: $('pick').value }));
+if (hot?.ready) hot.ready(begin);
+else begin(hot?.data ?? {});
