@@ -47,14 +47,15 @@ function native(prog, o = {}) {
 
 // ---- commands ----
 const cmds = {
-  run() {
-    const [f, src] = source(rest[0]); const args = pass || rest.slice(1); const r = need(C.check(f, src, load, { roots: ['main'], all: true })); if (r.warnings.length) report(r);
+  async run() {
+    const [f, src] = source(rest[0]); const { kindOf } = await import('../src/web.js'); if (kindOf(src) !== 'program' && !/^fn main\b/m.test(src)) { // apps and films open in the browser
+      const o = path.join(cache(), path.basename(f, X) + '.html'); opt.target = 'web'; opt.o = o; await cmds.build(); const [b, ...a] = process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : process.platform === 'darwin' ? ['open'] : ['xdg-open']; const p = spawn(b, [...a, path.resolve(o)], { stdio: 'ignore', detached: true }); p.on('error', () => console.log(`Open ${path.resolve(o)} in a browser.`)); p.unref(); return; } const args = pass || rest.slice(1); const r = need(C.check(f, src, load, { roots: ['main'], all: true })); if (r.warnings.length) report(r);
     if (opt.release || opt.native) { const p = spawnSync(native(r.prog, { release: !!opt.release, tune: !!opt.release }), args, { stdio: 'inherit' }); process.exit(p.status ?? 1); }
     const w = C.emitWasm(r.prog); try { const i = C.loadWasm(new WebAssembly.Module(w.bytes), w.locs, io(args)); i.exports.init(); i.exports.root0(); } catch (e) { showPanic(e, r.ck.files); process.exit(101); }
   },
   async build() {
     const [f, src] = source(rest[0]); const base = path.basename(f, X); const t = opt.target || 'native';
-    if (t === 'web') { const { webPage } = await import('../src/web.js'); const page = webPage(f, src, load, (p) => fs.readFileSync(path.join(ROOT, 'web', p), 'utf8')); if (page.errors) { report(page); process.exit(1); } const o = out || base + '.html'; fs.writeFileSync(o, page.html); return done(o, `opens in any browser: Windows, Mac, Linux, Android, iPhone`); }
+    if (t === 'web') { const { webPage } = await import('../src/web.js'); const page = webPage(f, src, load, (p) => fs.readFileSync(path.join(ROOT, 'web', p), 'utf8')); if (page.errors) { report(page); process.exit(1); } const o = opt.o || opt.out || base + '.html'; fs.writeFileSync(o, page.html); return done(o, `opens in any browser: Windows, Mac, Linux, Android, iPhone`); }
     const r = need(C.check(f, src, load, { roots: ['main'], all: true })); if (r.warnings.length) report(r);
     if (t === 'wasm') { const w = C.emitWasm(r.prog, { release: !!opt.release }); const o = out || base + '.wasm'; fs.writeFileSync(o, w.bytes); return done(o); } if (t === 'c') { const o = out || base + '.c'; fs.writeFileSync(o, C.emitC(r.prog, { release: !!opt.release })); return done(o); }
     const b = native(r.prog, { release: !opt.debug, tune: !!opt.tune, target: t === 'native' ? null : t }); const o = out || base + (t === 'native' ? (process.platform === 'win32' ? '.exe' : '') : (rest.length && TARGETS[t] ? `-${t}` : '') + TARGETS[t][1]); fs.copyFileSync(b, o); fs.chmodSync(o, 0o755); done(o, t === 'native' ? '' : `for ${t}`);

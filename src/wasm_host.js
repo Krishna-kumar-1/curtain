@@ -22,7 +22,7 @@ const TRAPS = [() => 'division by zero', () => 'number too large (overflow in +)
 // io: { print(text, fd), bytes(u8array), read(path) -> Uint8Array|null, write(path, bytes) -> bool, line() -> string|null, args: [] }
 export function host(io, locs, getMem) {
   const dec = new TextDecoder(), enc = new TextEncoder(); let pending = null; const u8 = () => new Uint8Array(getMem().buffer); const text = (p, n) => dec.decode(u8().subarray(p, p + n)); const put = (s, at) => { const b = enc.encode(s); u8().set(b, at); return b.length; };
-  const trace = () => { const seen = []; for (const l of (new Error().stack || '').split('\n')) { const m = /(?:at |^)(.+?) ?(?:\(|@)?(?:wasm:\/\/|<anonymous>:wasm|.*?wasm-function)/.exec(l); if (m) { const n = m[1].trim().replace(/^wasm-function.*$/, ''); if (n && !/^(root\d+|init|checked|drop|clone)/.test(n)) seen.push(n); } } return seen.slice(0, 12); };
+  const trace = () => { const seen = []; for (const l of (new Error().stack || '').split('\n')) { const m = /^\s*(?:at )?(.+?) ?[(@].*wasm-function/.exec(l); if (m && !/^(root\d+|init|checked .|drop|clone|main)$/.test(m[1])) seen.push(m[1]); } return seen.slice(0, 12); };
   return {
     print: (p, n, fd) => (fd === 3 && io.bytes ? io.bytes(u8().slice(p, p + n)) : io.print(text(p, n), fd)),
     panic: (p, n, at) => { throw new Panic(text(p, n), locs[at - 1], trace()); }, trap: (c, a, b, at) => { throw new Panic(TRAPS[c](a, b), locs[at - 1], trace()); },

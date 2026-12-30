@@ -712,7 +712,7 @@ export class Ctx {
     if (bi) {
       let use = !c;
       if (!use) { // both exist: the first argument's type decides
-        if (args[0] && args[0].e.k !== 'lambda') { args[0].pre = args[0].self && bi.mut ? null : this.ex(args[0].e); const t = args[0].pre ? args[0].pre.t : this.peekType(args[0].e); use = bi.fits ? bi.fits(t) : t.k !== 'struct'; if (t === T.err) throw quiet(); } else use = false;
+        if (args[0] && args[0].e.k !== 'lambda') { args[0].pre = args[0].self && bi.mut ? null : this.ex(args[0].e); const t = args[0].pre ? args[0].pre.t : this.peekType(args[0].e); use = bi.fits ? bi.fits(t) : t.k !== 'struct'; if (t === T.err) throw quiet(); if (!use && ['name', 'field', 'index'].includes(args[0].e.k)) args[0].pre = null; } else use = false;
       }
       if (use) return bi.go(this, args, tok, exp, a);
     }

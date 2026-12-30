@@ -3,6 +3,8 @@
 //   camera(t)    where the camera is at second t        (you write this)
 //   world(p, t)  what is at point p at second t         (you write this)
 //   sky(dir, t)  the light coming from direction dir    (optional)
+//   backdrop(dir, t)  what the camera sees behind everything, if not the sky (optional)
+//   haze(t)      how quickly far things fade            (optional)
 //   sun(t)       the main light                         (optional)
 //   lamp(t)      one glowing light inside the scene     (optional)
 //   sound(t)     the sound wave at second t, -1 to 1    (optional)
@@ -12,13 +14,15 @@
 struct Size { w: i32, h: i32 }
 struct Film { title: str = "Untitled", size: Size = 1280x720, fps: i32 = 30, length: f32 = 5s, samples: i32 = 32 }
 struct Camera { from: vec3, at: vec3 = vec3(0), lens: f32 = 40deg, focus: f32 = 0, blur: f32 = 0 }
-struct Sun { dir: vec3 = vec3(0.5, 0.8, 0.4), color: vec3 = vec3(3.0, 2.8, 2.5), soft: f32 = 0.03 }
+struct Sun { dir: vec3 = vec3(0.5, 0.8, 0.4), color: vec3 = vec3(2.7, 2.5, 2.2), soft: f32 = 0.03 }
 struct Lamp { at: vec3 = vec3(0), color: vec3 = vec3(0), size: f32 = 0.1 }
 struct Mat { color: vec3 = vec3(0.8), rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0 }
 struct Surf { d: f32, mat: Mat = Mat() }
 
 // ---- defaults that your own functions replace ----
-fn sky(dir: vec3, t: f32) -> vec3 = mix(vec3(0.75, 0.82, 0.92), vec3(0.22, 0.42, 0.78), clamp(dir.y * 1.4 + 0.1, 0.0, 1.0))
+fn sky(dir: vec3, t: f32) -> vec3 = mix(vec3(0.52, 0.58, 0.66), vec3(0.16, 0.31, 0.58), clamp(dir.y * 1.4 + 0.1, 0.0, 1.0))
+fn backdrop(dir: vec3, t: f32) -> vec3 = sky(dir, t)
+fn haze(t: f32) -> f32 = 0.0006
 fn sun(t: f32) -> Sun = Sun()
 fn lamp(t: f32) -> Lamp = Lamp()
 fn sound(t: f32) -> f32 = 0.0
@@ -204,7 +208,7 @@ fn __lit(m: Mat, n: vec3, v: vec3, l: vec3) -> vec3 {
   let coat = m.coat * __lobe(n, h, 0.12) * 0.04 * 0.25
   (m.color * (1.0 - m.metal) * 0.3183 * (1.0 - f) + f * min(__lobe(n, h, m.rough), 60.0) * g + coat) * nl
 }
-fn __haze(c: vec3, d: vec3, s: f32, t: f32) -> vec3 = mix(sky(vec3(d.x, abs(d.y) * 0.3 + 0.02, d.z), t), c, exp(-s * s * 0.0006))
+fn __haze(c: vec3, d: vec3, s: f32, t: f32) -> vec3 = mix(sky(vec3(d.x, abs(d.y) * 0.3 + 0.02, d.z), t), c, exp(-s * s * haze(t)))
 
 // Fast look: one ray, soft shadows, open-sky light and one mirror bounce.
 fn __shade(o: vec3, d: vec3, s: f32, t: f32) -> vec3 {
@@ -228,7 +232,7 @@ fn __shade(o: vec3, d: vec3, s: f32, t: f32) -> vec3 {
 }
 fn __quick(o: vec3, d: vec3, t: f32) -> vec3 {
   let s = __march(o, d, t, 0.02)
-  if s < 0.0 { return sky(d, t) }
+  if s < 0.0 { return backdrop(d, t) }
   let p = o + d * s
   let n = __normal(p, t, 0.0005 * s + 0.0003)
   let m = world(p, t).mat
@@ -270,7 +274,7 @@ fn __path(from: vec3, dir: vec3, t: f32, mut seed: u32) -> vec3 {
   var first = 0.0
   for b in 0..4 {
     let s = __march(o, d, t, 0.02)
-    if s < 0.0 { c += w * sky(d, t)
+    if s < 0.0 { c += w * (if b == 0 { backdrop(d, t) } else { sky(d, t) })
       break }
     if b == 0 { first = s }
     let p = o + d * s

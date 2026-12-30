@@ -1,0 +1,76 @@
+// app: small apps that run on any device with a browser.
+//
+//   struct State { count: i32 = 0 }
+//   fn app(mut ui: Ui, mut s: State) {
+//     ui.title("Counter")
+//     ui.label("Count: {s.count}")
+//     if ui.button("Add one") { s.count += 1 }
+//   }
+//
+// `app` describes the whole screen from the current state. It runs again after
+// every tap or key press, and only the parts that changed are redrawn.
+
+struct Ui { out: str = "", event: i32 = -1, value: str = "", next: i32 = 0, clock: f32 = 0 }
+
+fn __put(mut ui: Ui, kind: str, a: str = "", b: str = "", c: str = "") -> i32 {
+  let id = ui.next
+  ui.next += 1
+  ui.out += "{kind}\x1f{id}\x1f{a}\x1f{b}\x1f{c}\x1e"
+  id
+}
+fn __begin(mut ui: Ui, event: i32, value: str, clock: f32) {
+  ui.out = ""
+  ui.next = 0
+  ui.event = event
+  ui.value = value
+  ui.clock = clock
+}
+
+// ---- things to show ----
+fn title(mut ui: Ui, text: str) { let _i = __put(mut ui, "title", text) }
+fn heading(mut ui: Ui, text: str) { let _i = __put(mut ui, "heading", text) }
+fn label(mut ui: Ui, text: str) { let _i = __put(mut ui, "label", text) }
+fn note(mut ui: Ui, text: str) { let _i = __put(mut ui, "note", text) }
+fn big(mut ui: Ui, text: str) { let _i = __put(mut ui, "big", text) }
+fn progress(mut ui: Ui, part: f32) { let _i = __put(mut ui, "progress", "{clamp(part, 0.0, 1.0)}") }
+fn bars(mut ui: Ui, names: [str], values: [f32]) { let _i = __put(mut ui, "bars", names.join("\x1d"), values.map(|v| "{v}").join("\x1d")) }
+fn divider(mut ui: Ui) { let _i = __put(mut ui, "divider") }
+// Shows this file's 3D `world`, drawn by the graphics card.
+fn view3d(mut ui: Ui) { let _i = __put(mut ui, "view3d") }
+
+// ---- things to touch ----
+fn button(mut ui: Ui, text: str) -> bool { let id = __put(mut ui, "button", text)
+  ui.event == id }
+fn input(mut ui: Ui, name: str, mut value: str) -> bool {
+  let hit = ui.event == ui.next
+  if hit { value = ui.value }
+  let _i = __put(mut ui, "input", name, value)
+  hit
+}
+fn slider(mut ui: Ui, name: str, mut value: f32, low: f32, high: f32) -> bool {
+  let hit = ui.event == ui.next
+  if hit { value = f32(parse_float(ui.value) ?? f64(value)) }
+  let _i = __put(mut ui, "slider", name, "{value}", "{low}\x1d{high}")
+  hit
+}
+fn toggle(mut ui: Ui, name: str, mut on: bool) -> bool {
+  let hit = ui.event == ui.next
+  if hit { on = ui.value == "1" }
+  let _i = __put(mut ui, "toggle", name, if on { "1" } else { "0" })
+  hit
+}
+fn choice(mut ui: Ui, name: str, options: [str], mut picked: i32) -> bool {
+  let hit = ui.event == ui.next
+  if hit { picked = parse_int(ui.value) ?? picked }
+  let _i = __put(mut ui, "choice", name, "{picked}", options.join("\x1d"))
+  hit
+}
+
+// ---- layout: everything until `end` goes inside ----
+fn row(mut ui: Ui) { let _i = __put(mut ui, "row") }
+fn card(mut ui: Ui) { let _i = __put(mut ui, "card") }
+fn end(mut ui: Ui) { let _i = __put(mut ui, "end") }
+
+// ---- time ----
+// Run `app` again every so many seconds; `ui.clock` says how long it has been open.
+fn every(mut ui: Ui, seconds: f32) { let _i = __put(mut ui, "every", "{seconds}") }

@@ -22,7 +22,8 @@ export function emitGLSL(prog, entry, constVal) {
     switch (e.op) {
       case 'const': return num(e.v, t); case 'loc': return lname(e.l);
       case 'glob': return glob(e.g, tok).n;
-      case 'fld': return `${X(e.e)}.f${e.i}`; case 'comp': return `${X(e.e)}.${e.sw.map((i) => 'xyzw'[i]).join('')}`;
+      case 'fld': { let r = e, path = []; while (r.op === 'fld') { path.unshift(r.i); r = r.e; } if (r.op === 'glob' && heap(r.t) && !heap(t)) return lit(path.reduce((v, i) => v[i], constVal(r.g)), t); }
+        return `${X(e.e)}.f${e.i}`; case 'comp': return `${X(e.e)}.${e.sw.map((i) => 'xyzw'[i]).join('')}`;
       case 'idx': { if (e.a.op !== 'glob') bad('the GPU can only read lists that are constants', tok, 'declare the list with `const` at the top level'); const g = glob(e.a.g, tok); if (!g.len) return zero(t); return `${g.n}[clamp(${X(e.i)}, 0, ${g.len - 1})]`; }
       case 'mk': return `${ty(t, tok)}(${e.args.map((a, i) => (a ? X(a) : zero(t.fields[i].t))).join(', ') || '0'})`;
       case 'vec': return `${GT[t.k]}(${e.args.map(X).join(', ')})`;

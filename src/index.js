@@ -18,6 +18,7 @@ export function check(file, src, load, mode = { all: true }, extra = null) {
   if (ck.files.has('std/film.curtain') && !ck.errors.length) for (const [n, sig] of [['camera', 'fn camera(t: f32) -> Camera = orbit()'], ['world', 'fn world(p: vec3, t: f32) -> Surf = sphere(p, 1.0).paint(vec3(0.8))']]) if (!ck.fns.has(n)) ck.errors.push(new Diag('E038', `a film needs a \`${n}\` function`, own.find((d) => d.film)?.tok || own[0]?.tok, { hint: `add \`${sig}\`` }));
   if (ck.files.size) prog = ck.run(ck.errors.length ? { all: true } : mode);
   const seen = new Set(); const list = (ds) => ds.map((d) => describe(d, ck.files)).filter((d) => { const k = d.code + d.file + d.line + ':' + d.col + d.message; if (seen.has(k)) return false; seen.add(k); return true; });
+  for (const e of ck.errors) if (e.code === 'E038' && !e.tok) { e.tok = own[0]?.tok; const k = ck.fns.get('app')?.some((d) => !d.std) ? 'app' : own.some((d) => d.film) ? 'film' : null; if (k) { e.message = k === 'app' ? 'this is an app, not a command-line program' : 'this is a film, not a command-line program'; e.hint = k === 'app' ? 'build it with `--target web`, or just `curtain run` it' : 'render it with `curtain film`, or build it with `--target web`'; } }
   ck.errors.sort((a, b) => (a.tok && b.tok && a.tok.file === b.tok.file ? a.tok.pos - b.tok.pos : 0));
   const errors = list(ck.errors); return { ck, prog, errors, warnings: errors.length ? [] : list(ck.warnings), ok: !!prog };
 }
@@ -25,7 +26,7 @@ export function check(file, src, load, mode = { all: true }, extra = null) {
 // Run constants through WebAssembly so the GPU can have their finished values.
 export function constReader(prog) {
   const gs = prog.globals; let mem, inst, w; const read = (t, take) => {
-    if (t === T.str || t.k === 'arr') { const p = take('i32'), n = take('i32'); take('i32'); const el = t.el; const out = []; const L = layout(el); for (let i = 0; i < n; i++) { let k = 0; const dv = new DataView(mem.buffer); out.push(read(el, () => { const l = L.ls[k++]; const a = p + i * L.size + l.off; return l.t === T.f32 ? dv.getFloat32(a, true) : l.s === 1 ? dv.getUint8(a) : l.t === T.u32 ? dv.getUint32(a, true) : dv.getInt32(a, true); })); } return out; }
+    if (t === T.str || t.k === 'arr') { const p = take('i32'), n = take('i32'); take('i32'); const el = t.el || T.u8; const out = []; const L = layout(el); for (let i = 0; i < n; i++) { let k = 0; const dv = new DataView(mem.buffer); out.push(read(el, () => { const l = L.ls[k++]; const a = p + i * L.size + l.off; return l.t === T.f32 ? dv.getFloat32(a, true) : l.s === 1 ? dv.getUint8(a) : l.t === T.u32 ? dv.getUint32(a, true) : dv.getInt32(a, true); })); } return out; }
     if (t.vec) return Array.from({ length: t.vec }, () => take('f32')); if (t.k === 'struct') return t.fields.map((f) => read(f.t, take)); return take(t.k);
   };
   const flat = (t) => (t === T.str || t.k === 'arr' ? [T.i32, T.i32, T.i32] : t.vec ? Array(t.vec).fill(T.f32) : t.k === 'struct' ? t.fields.flatMap((f) => flat(f.t)) : [t]);

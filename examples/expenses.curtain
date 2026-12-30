@@ -1,0 +1,53 @@
+// An expense tracker: add what you spend, see where it goes.
+use app
+
+struct Expense { what: str, amount: f32, kind: i32 }
+struct State { list: [Expense] = [], what: str = "", amount: str = "", kind: i32 = 0, budget: f32 = 5000 }
+
+const KINDS = ["Food", "Travel", "Fun", "Bills"]
+
+fn spent(list: [Expense]) -> f32 = list.map(|e| e.amount).sum()
+
+fn app(mut ui: Ui, mut s: State) {
+  ui.title("Expenses")
+  let total = spent(s.list)
+  ui.big("₹{total:.0}")
+  ui.note("of ₹{s.budget:.0} this month")
+  ui.progress(total / s.budget)
+  let _b = ui.slider("Budget", mut s.budget, 1000.0, 50000.0)
+
+  ui.card()
+  ui.row()
+  let _w = ui.input("What for", mut s.what)
+  let _a = ui.input("Amount", mut s.amount)
+  let _k = ui.choice("Kind", KINDS, mut s.kind)
+  ui.end()
+  if ui.button("Add expense") {
+    match parse_float(s.amount) {
+      Some(v) => { s.list.push(Expense(if s.what.is_empty() { "Something" } else { s.what }, f32(v), s.kind))
+        s.what = ""
+        s.amount = "" }
+      None => { s.amount = "" }
+    }
+  }
+  ui.end()
+
+  if s.list.len() > 0 {
+    ui.heading("Where it went")
+    ui.bars(KINDS, range(KINDS.len()).map(|k| spent(s.list.filter(|e| e.kind == k))))
+    ui.heading("Latest")
+    var gone = -1
+    for i, e in s.list {
+      ui.row()
+      ui.label("{e.what} · {KINDS[e.kind]} · ₹{e.amount:.0}")
+      if ui.button("Delete") { gone = i }
+      ui.end()
+    }
+    if gone >= 0 { let _x = s.list.remove(gone) }
+  }
+}
+
+test "spent adds everything up" {
+  assert spent([Expense("tea", 20.0, 0), Expense("bus", 35.5, 1)]) == 55.5
+  assert spent([]) == 0.0
+}

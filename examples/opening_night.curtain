@@ -1,0 +1,129 @@
+// Opening Night: a curtain rises on a tiny planet. Picture and sound in one file.
+//   curtain film opening_night.curtain
+use film
+
+film "Opening Night" { size: 1280x720, fps: 30, length: 10s, samples: 64 }
+
+fn camera(t: f32) -> Camera {
+  let go = during(t, 2.2, 6.0)
+  let sway = sin(t * 0.7) * 0.25 * go
+  Camera(from: vec3(sway * 2.0, mix(1.9, 2.5, go), mix(8.2, 2.3, go)), at: vec3(sway * 0.4, mix(1.9, 1.75, go), -2.6), lens: mix(36deg, 46deg, go))
+}
+
+fn sun(t: f32) -> Sun = Sun(dir: vec3(-0.5, 0.75, 0.75), color: vec3(2.6, 2.35, 2.0) * mix(0.75, 1.0, during(t, 0.5, 3.0)), soft: 0.05)
+
+// Light from all around: a cool glow above, a warm one from the stage lights.
+fn sky(d: vec3, t: f32) -> vec3 = mix(vec3(0.26, 0.17, 0.15), vec3(0.16, 0.20, 0.36), clamp(d.y * 0.8 + 0.4, 0.0, 1.0)) + vec3(0.30, 0.22, 0.16) * max(d.z, 0.0)
+fn haze(t: f32) -> f32 = 0.0
+
+// What the camera sees behind the planet: night and stars.
+fn backdrop(d: vec3, t: f32) -> vec3 {
+  let q = d * 46.0
+  let cell = floor(q)
+  let to = q - cell - 0.5 - (vec3(rand(cell + 1.0), rand(cell + 2.0), rand(cell + 3.0)) - 0.5) * 0.5
+  let twinkle = 0.6 + 0.4 * sin(t * 2.5 + rand(cell) * 900.0)
+  let star = if rand(cell + 9.0) > 0.86 { smoothstep(0.13, 0.02, length(to)) * twinkle * (0.3 + rand(cell + 5.0)) } else { 0.0 }
+  mix(vec3(0.045, 0.022, 0.075), vec3(0.006, 0.010, 0.035), clamp(d.y * 1.6 + 0.35, 0.0, 1.0)) + vec3(star)
+}
+
+// How far apart the two halves of the curtain are.
+fn gap(t: f32) -> f32 = 3.3 * during(t, 1.4, 4.6)
+
+fn world(p: vec3, t: f32) -> Surf {
+  drapes(p, t) | stage(p) | planet(p - vec3(0, 1.75, -2.8), t) | rocket(p - vec3(0, 1.75, -2.8), t)
+}
+
+fn drapes(p: vec3, t: f32) -> Surf {
+  let open = gap(t)
+  let wide = 4.6
+  let x = abs(p.x)
+  let u = clamp((x - open) / (wide - open), 0.0, 1.0)
+  let deep = mix(0.10, 0.17, open / 3.3)
+  let wind = 0.05 * sin(p.y * 1.7 + t * 2.0) * (1.0 - p.y / 5.0) * sin(during(t, 1.2, 5.2) * PI)
+  let fold = sin(u * 62.0 + sin(p.y * 0.9) * 0.4) * deep + sin(u * 23.0) * 0.05 + wind
+  let cloth = max(max(abs(p.z - 1.1 - fold) - 0.03, open - x), max(x - wide, max(p.y - 4.6, 0.03 - p.y))) * 0.42
+  let hem = smoothstep(0.42, 0.40, abs(p.y - 0.32) * 2.0)
+  let scallop = 3.62 - 0.34 * abs(sin(p.x * 1.05 + 1.57)) + 0.03 * sin(p.x * 19.0)
+  let top = max(abs(p.z - 1.5 - 0.05 * sin(p.x * 19.0)) - 0.03, max(scallop - p.y, p.y - 5.0)) * 0.6
+  let trim = smoothstep(0.13, 0.11, p.y - scallop)
+  let red = rgb(0x9c0f22)
+  let gold = rgb(0xd9a441)
+  cloth.paint(mix(red, gold, hem), rough: mix(0.75, 0.35, hem), metal: hem * 0.8) | top.paint(mix(red * 0.9, gold, trim), rough: mix(0.75, 0.35, trim), metal: trim * 0.8)
+}
+
+fn stage(p: vec3) -> Surf {
+  let plank = floor(p.x * 2.4)
+  let grain = fbm(vec3(p.x * 9.0, plank * 3.0, p.z * 0.9), 3)
+  let edge = smoothstep(0.03, 0.0, abs(fract(p.x * 2.4) - 0.5) - 0.47)
+  let wood = mix(rgb(0x5a3118), rgb(0x9a6233), grain * 0.8 + rand(plank) * 0.35)
+  box(p - vec3(0, -0.4, 1.6), vec3(7, 0.4, 2.6), 0.02).paint(wood * mix(0.35, 1.0, edge), rough: 0.32, coat: 0.5)
+}
+
+fn planet(at: vec3, t: f32) -> Surf {
+  if length(at) > 2.3 { return (length(at) - 1.9).paint(vec3(0)) }
+  let p = spin_x(spin_y(at, t * 32deg), 0.35)
+  let dir = normalize(p)
+  let rough = fbm(dir * 2.3 + 4.0, 4)
+  let land = smoothstep(0.44, 0.50, rough)
+  let hill = land * (0.05 + 0.12 * max(rough - 0.5, 0.0))
+  let snow = smoothstep(0.92, 0.97, abs(dir.y) + rough * 0.10)
+  let green = mix(rgb(0x3f8f3a), rgb(0xc9b46a), smoothstep(0.56, 0.68, rough))
+  let color = mix(mix(rgb(0x1769b5), green, land), vec3(0.92), snow)
+  let ball = ((length(p) - 1.2 - hill) * 0.8).paint(color, rough: mix(0.18, 0.85, max(land, snow)), coat: 1.0 - max(land, snow))
+  ball | woods(p) | home(p - vec3(0, 1.22, 0))
+}
+
+fn woods(p: vec3) -> Surf {
+  let q = ring(p, 11.0)
+  let id = floor(atan2(p.z, p.x) / TAU * 11.0 + 0.5)
+  let tilt = 0.25 + 0.55 * rand(id + 3.0)
+  let s = spin_z(q, tilt - PI / 2.0) - vec3(0, 1.22, 0)
+  let size = 0.8 + 0.5 * rand(id + 20.0)
+  let leaf = min(cone(s - vec3(0, 0.10, 0), 0.11 * size, 0.22 * size), cone(s - vec3(0, 0.22 * size, 0), 0.08 * size, 0.18 * size))
+  let trunk = cylinder(s - vec3(0, 0.05, 0), 0.018, 0.08)
+  (leaf * 0.8).paint(rgb(0x1f6b3a), rough: 0.9) | trunk.paint(rgb(0x6b4526))
+}
+
+fn home(p: vec3) -> Surf {
+  let wall = box(p - vec3(0, 0.12, 0), vec3(0.15, 0.13, 0.12), 0.01)
+  let q = p - vec3(0, 0.25, 0)
+  let roof = max(max(dot(vec2(abs(q.x), q.y), vec2(0.707, 0.707)) - 0.125, -q.y), abs(q.z) - 0.15)
+  let pane = box(vec3(abs(p.x) - 0.075, p.y - 0.13, abs(p.z) - 0.12), vec3(0.03, 0.04, 0.008))
+  let chimney = box(p - vec3(0.08, 0.36, 0.03), vec3(0.022, 0.08, 0.022))
+  wall.paint(rgb(0xf2e6d0)) | roof.paint(rgb(0xc7452f), rough: 0.7) | pane.paint(rgb(0xffc766), glow: 3.5) | chimney.paint(rgb(0x8a5a44))
+}
+
+fn way(t: f32) -> vec3 { let a = 1.2 - t * 1.05
+  vec3(cos(a) * 1.95, sin(a * 1.0 + 0.6) * 0.55, sin(a) * 1.95) }
+
+fn rocket(p: vec3, t: f32) -> Surf {
+  let c = way(t)
+  if length(p - c) > 0.8 { return (length(p - c) - 0.45).paint(vec3(0)) }
+  let f = normalize(way(t + 0.05) - c)
+  let r = normalize(cross(f, vec3(0, 1, 0)))
+  let u = cross(r, f)
+  let q = vec3(dot(p - c, r), dot(p - c, f), dot(p - c, u))
+  let body = ellipsoid(q, vec3(0.075, 0.2, 0.075))
+  let nose = max(body - 0.002, 0.09 - q.y)
+  let w = ring(q, 3.0)
+  let fin = max(max(abs(w.z) - 0.008, w.x - 0.15), max(abs(q.y + 0.13) - 0.07, 0.05 - w.x + (q.y + 0.13) * 0.4))
+  let puff = 0.8 + 0.2 * sin(t * 60.0)
+  let fire = ellipsoid(q + vec3(0, 0.26, 0), vec3(0.035, 0.12 * puff, 0.035))
+  body.paint(vec3(0.9), rough: 0.25, coat: 1.0) | nose.paint(rgb(0xe2334c), rough: 0.3) | fin.paint(rgb(0xe2334c), rough: 0.3) | fire.paint(rgb(0xff9a3c), glow: 9.0)
+}
+
+fn lamp(t: f32) -> Lamp = Lamp(at: vec3(0, 1.75, -2.8) + way(t) * 1.06 - normalize(way(t + 0.05) - way(t)) * 0.3, color: vec3(0.9, 0.5, 0.2) * 0.35, size: 0.06)
+
+// ---- the music: a drum roll, the reveal, then a small tune ----
+const TUNE = [72.0, 76.0, 79.0, 84.0, 83.0, 79.0, 76.0, 79.0, 74.0, 77.0, 81.0, 86.0, 84.0, 81.0, 77.0, 79.0]
+fn sound(t: f32) -> f32 {
+  let roll = hiss(t) * 0.16 * during(t, 0.1, 1.3) * (1.0 - during(t, 1.35, 1.7)) * (0.55 + 0.45 * abs(sin(t * 70.0)))
+  let hit = hiss(t) * exp(-max(t - 1.4, 0.0) * 3.0) * 0.22 * step(1.4, t)
+  let boom = tone(max(t - 1.4, 0.0), 55.0) * exp(-max(t - 1.4, 0.0) * 4.0) * 0.5 * step(1.4, t)
+  var tune = 0.0
+  for i in 0..16 { let at = 2.4 + f32(i) * 0.42
+    tune += pluck(t, at, note(TUNE[i]), 3.2) * 0.13
+    if i % 4 == 0 { tune += pluck(t, at, note(TUNE[i] - 24.0), 1.5) * 0.2 } }
+  let pad = (tone(t, note(48.0)) + tone(t, note(55.0)) + tone(t, note(64.0))) * 0.035 * during(t, 1.6, 4.0)
+  (roll + hit + boom + tune + pad) * (1.0 - during(t, 9.0, 10.0)) * 0.9
+}

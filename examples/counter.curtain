@@ -1,0 +1,14 @@
+// The smallest useful app. Build it with: curtain build counter.curtain --target web
+use app
+
+struct State { count: i32 = 0, step: i32 = 1 }
+
+fn app(mut ui: Ui, mut s: State) {
+  ui.title("Counter")
+  ui.big("{s.count}")
+  ui.row()
+  if ui.button("Add") { s.count += s.step }
+  if ui.button("Take away") { s.count -= s.step }
+  if ui.button("Reset") { s.count = 0 }
+  ui.end()
+}
