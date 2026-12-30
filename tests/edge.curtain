@@ -1,0 +1,150 @@
+// Awkward corners: ownership in odd places, shadowing, early exits.
+struct Box<T> { item: T, tags: [str] = [] }
+struct Pair<A, B> { a: A, b: B }
+struct Two { a: [i32], b: [i32], name: str = "two" }
+enum Msg { Text(str), Many([str]), Move(i32, i32), Quit }
+const PRIMES = [Pair(2, "two"), Pair(3, "three")]
+const START = Two([1], [2, 3])
+
+fn exchange(mut a: str, mut b: str) { let t = a
+  a = b
+  b = t }
+fn same(xs: [str]) -> [str] = xs
+fn early(xs: [str], stop: str) -> str {
+  var seen = ""
+  for x in xs { let shout = x.upper() + "!"
+    if x == stop { return seen + shout }
+    seen += shout }
+  "none of {xs.len()}"
+}
+fn deep(n: i32) -> str? {
+  let label = "level {n}"
+  if n > 3 { return None }
+  let next = deep(n + 1) ?? "end"
+  Some("{label} > {next}")
+}
+fn chain(s: str) -> str? { let parts = s.split(":")
+  let key = parts.first()?
+  let value = parts.get(1)?
+  Some("{value}={key}") }
+fn read(m: Msg) -> str = match m {
+  Text(s) => if s.is_empty() { "empty" } else { s }
+  Many(xs) => xs.join("+")
+  Move(x, y) if x == y => "diagonal {x}"
+  Move(x, y) => "{x},{y}"
+  Quit => "bye"
+}
+fn count_down(mut log: [str], n: i32) { if n == 0 { log.push("lift off")
+    return }
+  log.push("{n}")
+  count_down(mut log, n - 1) }
+fn apply<T>(times: i32, start: T, f: fn(T) -> T) -> T { var v = start
+  for _ in 0..times { v = f(v) }
+  v }
+fn len(p: Pair<i32, str>) -> i32 = p.a
+fn swap(mut p: Two) { let t = p.a
+  p.a = p.b
+  p.b = t }
+
+test "swapping and self assignment" {
+  var x = "left"
+  var y = "right"
+  exchange(mut x, mut y)
+  assert x == "right" && y == "left"
+  x = x
+  x = x + x
+  assert x == "rightright"
+  var t = START
+  t.a = t.b
+  t.a.push(9)
+  assert t.a == [2, 3, 9] && t.b == [2, 3] && START.a == [1]
+  swap(mut t)
+  t.swap()
+  assert t.b == [2, 3]
+  var rows = [["a"], ["b", "c"]]
+  rows[0] = rows[1]
+  rows[1].push("d")
+  assert rows == [["b", "c"], ["b", "c", "d"]]
+}
+test "early exits free everything" {
+  let xs = ["a", "b", "c"]
+  assert early(xs, "b") == "A!B!" && early(xs, "z") == "none of 3"
+  assert deep(1) == Some("level 1 > level 2 > level 3 > end")
+  assert chain("k:v") == Some("v=k") && chain("k") == None
+  var out: [str] = []
+  for i in 0..5 { let s = "n{i}"
+    if i == 1 { continue }
+    match i { 3 => break
+      _ => out.push(s) } }
+  assert out == ["n0", "n2"]
+}
+test "match keeps and gives values" {
+  assert read(Text("")) == "empty" && read(Many(["x", "y"])) == "x+y"
+  assert read(Move(2, 2)) == "diagonal 2" && read(Move(1, 2)) == "1,2" && read(Quit) == "bye"
+  let m = Many(["p"])
+  let copy = m
+  assert read(m) == read(copy) && m == copy && m != Quit
+  let w = match "two" { "one" => 1
+    "two" => 2
+    _ => 0 }
+  assert w == 2
+  let sign = match -5 { 0 => "zero"
+    n if n < 0 => "minus"
+    _ => "plus" }
+  assert sign == "minus"
+}
+test "generic structs and nested functions" {
+  let b = Box([1, 2])
+  var c = Box("x", ["t"])
+  c.tags.push("u")
+  assert b.item.len() == 2 && c.tags.len() == 2 && "{c}" == "Box(item: \"x\", tags: [\"t\", \"u\"])"
+  assert apply(5, 1, |v| v * 2) == 32 && apply(3, "a", |s| s + "b") == "abbb"
+  assert PRIMES[1].b == "three" && len(PRIMES[0]) == 2
+  let names = PRIMES.map(|p| p.b).filter(|n| n.len() > 3)
+  assert names == ["three"]
+}
+test "lambdas inside lambdas" {
+  var total = 0
+  var words: [str] = []
+  let base = "w"
+  [1, 2].each(|i| { [10, 20].each(|j| { total += i * j
+      words.push("{base}{i}{j}") }) })
+  assert total == 90 && words.join(",") == "w110,w120,w210,w220"
+}
+test "mut through recursion" { var log: [str] = []
+  count_down(mut log, 3)
+  assert log == ["3", "2", "1", "lift off"] }
+test "names may repeat in inner blocks" {
+  let len = 3
+  var x = 1
+  if len == 3 { let x = "inner"
+    assert x.len() == 5 }
+  for x in ["loop"] { assert x == "loop" }
+  x += len
+  assert x == 4 && [1, 2].len() == 2
+}
+test "maps of lists" {
+  var m: Map<str, [i32]> = Map()
+  for i in 0..20 { let k = "k{i % 3}"
+    var list = m.get(k) ?? []
+    list.push(i)
+    m.set(k, list) }
+  assert m.get("k1") == Some([1, 4, 7, 10, 13, 16, 19])
+  let _gone = m.delete("k0")
+  assert m.len() == 2 && m.has("k2") && !m.has("k0")
+}
+test "loop conditions with text" { var s = "x"
+  while (s + "y").len() < 6 { s += "x" }
+  assert s == "xxxxx" }
+test "wide numbers" {
+  let a: i64 = -9_000_000_000
+  let b: u64 = 18_000_000_000_000_000_000
+  let c: u32 = 4_000_000_000
+  assert "{a} {b} {c} {a / 7} {b >> 60}" == "-9000000000 18000000000000000000 4000000000 -1285714285 15"
+  assert c + 500_000_000 == 205_032_704 && u8(300) == 44 && i32(c) == -294967296 && (-8 >> 1) == -4
+}
+test "blocks as values" { let v = { let a = 2
+    let b = "hey"
+    a + b.len() }
+  let t = if v > 4 { "big" + "!" } else { same(["s"])[0] }
+  assert v == 5 && t == "big!" }

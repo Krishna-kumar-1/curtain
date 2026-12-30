@@ -246,7 +246,7 @@ export class Ctx {
         if (!bindOf) return; if (bindOf.whole) { this.bind(bindOf.p.name, { k: 'alias', e }); return; }
         bindOf.p.binds.forEach((b, j) => {
           if (b.v === '_') return; const s = this.fld(e, bindOf.v.slots[j]);
-          if (heap(s.t)) this.bind(b.v, { k: 'alias', e: s, at: b }); else { const l = this.local(b.v, s.t, { at: b }); this.let_(l, s); this.bind(b.v, { k: 'loc', l }); }
+          if (heap(s.t)) this.bind(b.v, { k: 'alias', e: s, at: b }); else { const l = this.local(b.v, s.t, { at: m.guard ? null : b }); this.let_(l, s); this.bind(b.v, { k: 'loc', l }); }
         });
       };
       const frz = (fn) => (heap(e.t) && bindOf ? this.freeze(e.root, 'a `match` is looking inside it', fn) : fn());

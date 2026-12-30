@@ -1,0 +1,121 @@
+{
+ "note": "Best of five runs on 2 cores of an Intel Xeon Processor @ 2.10GHz. C with Clang -O3, rustc 1.100.1, go1.27.5, Node v22.24.0, Python 3.13.18. The Mandelbrot is one simple loop in every language; Curtain's par_map spreads it over both cores and the SIMD lanes by itself, which the others would need extra code or libraries for. Python ran part of the work and its time is scaled up, except for sorting, where its built-in sort is C.",
+ "tests": [
+  {
+   "name": "Function calls: fib(40)",
+   "rows": [
+    [
+     "Curtain",
+     297.9
+    ],
+    [
+     "C",
+     330.5
+    ],
+    [
+     "Rust",
+     290.6
+    ],
+    [
+     "Go",
+     490.6
+    ],
+    [
+     "JavaScript",
+     971.4
+    ],
+    [
+     "Python",
+     9432.5
+    ]
+   ]
+  },
+  {
+   "name": "Physics: 2 million steps of 5 planets",
+   "rows": [
+    [
+     "Curtain",
+     113.3
+    ],
+    [
+     "C",
+     72.2
+    ],
+    [
+     "Rust",
+     67.9
+    ],
+    [
+     "Go",
+     89.1
+    ],
+    [
+     "JavaScript",
+     150.3
+    ],
+    [
+     "Python",
+     7686.3
+    ]
+   ]
+  },
+  {
+   "name": "Sorting 3 million numbers",
+   "rows": [
+    [
+     "Curtain",
+     292.4
+    ],
+    [
+     "C",
+     404.4
+    ],
+    [
+     "Rust",
+     50
+    ],
+    [
+     "Go",
+     262.2
+    ],
+    [
+     "JavaScript",
+     213.3
+    ],
+    [
+     "Python",
+     1145
+    ]
+   ]
+  },
+  {
+   "name": "Pictures: 1600×1200 Mandelbrot",
+   "rows": [
+    [
+     "Curtain",
+     66.1
+    ],
+    [
+     "C",
+     652.3
+    ],
+    [
+     "Rust",
+     859.4
+    ],
+    [
+     "Go",
+     687
+    ],
+    [
+     "JavaScript",
+     662.3
+    ],
+    [
+     "Python",
+     19414
+    ]
+   ]
+  }
+ ]
+}
