@@ -2,7 +2,8 @@
 // The `curtain` command.
 import fs from 'fs'; import path from 'path'; import os from 'os'; import crypto from 'crypto'; import { spawnSync, spawn } from 'child_process'; import { fileURLToPath } from 'url'; import zlib from 'zlib';
 import * as C from '../src/index.js'; import { EXPLAIN } from '../src/explain.js';
-const { BRAND } = C; const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'); const X = BRAND.ext;
+const { BRAND } = C; const isSrc = (f) => f.endsWith(BRAND.ext) || f.endsWith(BRAND.oldExt); // the long ending from the first version still works
+const bare = (f) => path.basename(f).replace(/\.(ctn|curtain)$/, ''); const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'); const X = BRAND.ext;
 const argv = process.argv.slice(2); const cmd = argv.shift(); const tty = !!process.stderr.isTTY && !process.env.NO_COLOR; const c = (n, s) => (tty ? `\x1b[${n}m${s}\x1b[0m` : s);
 
 // ---- options ----
@@ -12,8 +13,8 @@ const out = opt.o || opt.out;
 function die(msg, hint) { console.error(`${c('1;31', 'error')} ${msg}${hint ? `\n${c('32', 'help:')} ${hint}` : ''}`); process.exit(2); }
 
 export const load = (p, from) => {
-  if (/^\.{1,2}\//.test(p) || p.endsWith(X)) { const f = path.relative(process.cwd(), path.resolve(path.dirname(from || '.'), p)); return fs.existsSync(f) ? { file: f, src: fs.readFileSync(f, 'utf8') } : null; }
-  const f = path.join(ROOT, 'std', p + '.curtain'); return /^\w+$/.test(p) && fs.existsSync(f) ? { file: `std/${p}.curtain`, src: fs.readFileSync(f, 'utf8'), std: true } : null;
+  if (/^\.{1,2}\//.test(p) || isSrc(p)) { const f = path.relative(process.cwd(), path.resolve(path.dirname(from || '.'), p)); return fs.existsSync(f) ? { file: f, src: fs.readFileSync(f, 'utf8') } : null; }
+  const f = path.join(ROOT, 'std', p + '.ctn'); return /^\w+$/.test(p) && fs.existsSync(f) ? { file: `std/${p}.ctn`, src: fs.readFileSync(f, 'utf8'), std: true } : null;
 };
 function source(f) { if (!f) die('which file?', `${BRAND.cmd} ${cmd} main${X}`); if (!fs.existsSync(f) && fs.existsSync(f + X)) f += X; if (!fs.existsSync(f)) die(`there is no file \`${f}\``); return [path.normalize(f), fs.readFileSync(f, 'utf8')]; }
 function report(r, quiet) {
@@ -37,7 +38,7 @@ function findCC(cross) { if (!cross) { if (process.env.CURTAIN_CC) return proces
 const cache = () => { const d = path.join(process.cwd(), '.curtain'); fs.mkdirSync(d, { recursive: true }); return d; };
 function native(prog, o = {}) {
   const t = o.target && TARGETS[o.target]; if (o.target && !t) die(`unknown target \`${o.target}\``, `pick one of: web, wasm, native, ${Object.keys(TARGETS).join(', ')}`);
-  const cc = findCC(!!t); if (!cc) die(t ? 'building for another system needs Zig' : 'native builds need a C compiler', t ? 'pip install ziglang' : 'install clang or gcc, or run `pip install ziglang`. `curtain run` works without one');
+  const cc = findCC(!!t); if (!cc) die(t ? 'building for another system needs Zig' : 'native builds need a C compiler', t ? 'pip install ziglang' : 'install clang or gcc, or run `pip install ziglang`. `ctn file.ctn` works without one');
   const src = C.emitC(prog, { release: o.release }); if (opt.verbose && prog.notes) console.error([...new Set(prog.notes)].map((n) => 'note: par_map ' + n).join('\n'));
   const flags = ['-w', '-std=gnu11', '-fwrapv', '-fno-strict-aliasing', '-fno-math-errno', o.release ? '-O3' : '-O1', ...(o.tune ? [cc[0] === 'zig' || cc.includes('ziglang') ? '-mcpu=native' : '-march=native', '-ffp-contract=fast'] : ['-ffp-contract=off']), ...(t ? ['-target', t[0]] : []), ...(o.release && !t ? [] : [])];
   const key = crypto.createHash('sha1').update(src + flags.join() + cc.join()).digest('hex').slice(0, 16); const dir = cache(); const cf = path.join(dir, key + '.c'), bin = path.join(dir, key + (t ? t[1] : process.platform === 'win32' ? '.exe' : ''));
@@ -49,12 +50,12 @@ function native(prog, o = {}) {
 const cmds = {
   async run() {
     const [f, src] = source(rest[0]); const { kindOf } = await import('../src/web.js'); if (kindOf(src) !== 'program' && !/^fn main\b/m.test(src)) { // apps and films open in the browser
-      const o = path.join(cache(), path.basename(f, X) + '.html'); opt.target = 'web'; opt.o = o; await cmds.build(); const [b, ...a] = process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : process.platform === 'darwin' ? ['open'] : ['xdg-open']; const p = spawn(b, [...a, path.resolve(o)], { stdio: 'ignore', detached: true }); p.on('error', () => console.log(`Open ${path.resolve(o)} in a browser.`)); p.unref(); return; } const args = pass || rest.slice(1); const r = need(C.check(f, src, load, { roots: ['main'], all: true })); if (r.warnings.length) report(r);
+      const o = path.join(cache(), bare(f) + '.html'); opt.target = 'web'; opt.o = o; await cmds.build(); const [b, ...a] = process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : process.platform === 'darwin' ? ['open'] : ['xdg-open']; const p = spawn(b, [...a, path.resolve(o)], { stdio: 'ignore', detached: true }); p.on('error', () => console.log(`Open ${path.resolve(o)} in a browser.`)); p.unref(); return; } const args = pass || rest.slice(1); const r = need(C.check(f, src, load, { roots: ['main'], all: true })); if (r.warnings.length) report(r);
     if (opt.release || opt.native) { const p = spawnSync(native(r.prog, { release: !!opt.release, tune: !!opt.release }), args, { stdio: 'inherit' }); process.exit(p.status ?? 1); }
     const w = C.emitWasm(r.prog); try { const i = C.loadWasm(new WebAssembly.Module(w.bytes), w.locs, io(args)); i.exports.init(); i.exports.root0(); } catch (e) { showPanic(e, r.ck.files); process.exit(101); }
   },
   async build() {
-    const [f, src] = source(rest[0]); const base = path.basename(f, X); const t = opt.target || 'native';
+    const [f, src] = source(rest[0]); const base = bare(f); const t = opt.target || 'native';
     if (t === 'web') { const { webPage } = await import('../src/web.js'); const page = webPage(f, src, load, (p) => fs.readFileSync(path.join(ROOT, 'web', p), 'utf8')); if (page.errors) { report(page); process.exit(1); } const o = opt.o || opt.out || base + '.html'; fs.writeFileSync(o, page.html); return done(o, `opens in any browser: Windows, Mac, Linux, Android, iPhone`); }
     const r = need(C.check(f, src, load, { roots: ['main'], all: true })); if (r.warnings.length) report(r);
     if (t === 'wasm') { const w = C.emitWasm(r.prog, { release: !!opt.release }); const o = out || base + '.wasm'; fs.writeFileSync(o, w.bytes); return done(o); } if (t === 'c') { const o = out || base + '.c'; fs.writeFileSync(o, C.emitC(r.prog, { release: !!opt.release })); return done(o); }
@@ -62,7 +63,7 @@ const cmds = {
   },
   check() { const files = rest.length ? rest : [undefined]; let bad = false; for (const x of files) { const [f, src] = source(x); const r = C.check(f, src, load); report(r); if (!r.ok) bad = true; else if (!opt.json) console.log(`${c('32', 'ok')} ${f}`); } process.exit(bad ? 1 : 0); },
   test() {
-    const list = (rest.length ? rest : ['.']).flatMap((p) => (fs.existsSync(p) && fs.statSync(p).isDirectory() ? fs.readdirSync(p, { recursive: true }).filter((x) => String(x).endsWith(X) && !/node_modules|\.curtain/.test(path.dirname(String(x)))).map((x) => path.join(p, String(x))) : [p])); const memo = path.join(cache(), 'tests.json'); let old = {}; try { old = JSON.parse(fs.readFileSync(memo, 'utf8')); } catch { /* first run */ }
+    const list = (rest.length ? rest : ['.']).flatMap((p) => (fs.existsSync(p) && fs.statSync(p).isDirectory() ? fs.readdirSync(p, { recursive: true }).filter((x) => isSrc(String(x)) && !/node_modules|\.curtain/.test(path.dirname(String(x)))).map((x) => path.join(p, String(x))) : [p])); const memo = path.join(cache(), 'tests.json'); let old = {}; try { old = JSON.parse(fs.readFileSync(memo, 'utf8')); } catch { /* first run */ }
     let ran = 0, failed = 0, kept = 0; const res = [];
     for (const x of list) { const [f, src] = source(x); if (!/^test /m.test(src)) continue; const r = C.check(f, src, load, { all: true }); if (!r.ok) { report(r); failed++; continue; } C.graph(r.ck);
       const w = C.emitWasm(r.prog); const mod = new WebAssembly.Module(w.bytes); const base = r.prog.roots.length - r.prog.tests.length;
@@ -87,7 +88,7 @@ const cmds = {
   async film() {
     const [f, src] = source(rest[0]); const r = need(C.check(f, src, load, { roots: ['__film_info'], all: true })); let info = ''; { const w = C.emitWasm(r.prog); const i = C.loadWasm(new WebAssembly.Module(w.bytes), w.locs, { print: (s) => { info += s; } }); i.exports.init(); i.exports.root0(); }
     let [, W, H, fps, len, spp] = info.trim().split(' ').map(Number); if (opt.size) { const m = /^(\d+)x(\d+)$/.exec(opt.size) || die('--size looks like 1920x1080'); W = +m[1]; H = +m[2]; } W &= ~1; H &= ~1; if (opt.fps) fps = +opt.fps; const look = opt.look || 'fast'; if (!['fast', 'film'].includes(look)) die('--look is `fast` or `film`'); const mode = look === 'film' ? 1 : 0; const n = opt.samples ? +opt.samples : mode ? spp : 4;
-    const bin = native(need(C.check(f, src, load, { roots: ['__film_frames'] })).prog, { release: true, tune: true }); const t0 = Date.now(); const frame = W * H * 3; const base = path.basename(f, X);
+    const bin = native(need(C.check(f, src, load, { roots: ['__film_frames'] })).prog, { release: true, tune: true }); const t0 = Date.now(); const frame = W * H * 3; const base = bare(f);
     if (opt.still !== undefined) { const k = Math.round(parseFloat(opt.still) * fps); const p = spawnSync(bin, [W, H, fps, n, mode, k, k + 1].map(String), { maxBuffer: frame + 1024 }); if (p.status) { process.stderr.write(p.stderr); process.exit(1); } const o = out || base + '.png'; fs.writeFileSync(o, png(p.stdout, W, H)); return done(o, `${W}x${H}, ${((Date.now() - t0) / 1000).toFixed(1)}s`); }
     const a = Math.round(parseFloat(opt.from || 0) * fps), b = Math.round((opt.to ? parseFloat(opt.to) : len) * fps); const o = out || base + '.mp4'; const ff = has('ffmpeg', ['-version']); let wav = null;
     if (r.ck.fns.get('sound').some((d) => !d.std)) { const sb = native(need(C.check(f, src, load, { roots: ['__film_sound'] })).prog, { release: true, tune: true }); const s = spawnSync(sb, [], { maxBuffer: 1 << 30 }).stdout.subarray(Math.round((a / fps) * 48000) * 2, Math.round((b / fps) * 48000) * 2); const h = Buffer.alloc(44); h.write('RIFF', 0); h.writeUInt32LE(36 + s.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(s.length, 40); wav = path.join(cache(), 'sound.wav'); fs.writeFileSync(wav, Buffer.concat([h, s])); }
@@ -97,6 +98,7 @@ const cmds = {
     if (sink) { sink.stdin.end(); await new Promise((s) => sink.on('close', s)); } if (process.stderr.isTTY) process.stderr.write('\r\x1b[K'); if (wav) fs.unlinkSync(wav); done(sink ? o : dir, `${b - a} frames of ${W}x${H} in ${((Date.now() - t0) / 1000).toFixed(0)}s${sink ? '' : '. Install ffmpeg to get a video file'}`);
   },
   help() { console.log(`${c('1', BRAND.name)} ${BRAND.version}\n
+  ${BRAND.cmd} file${X}                  run it, like \`python file.py\`
   ${BRAND.cmd} run file${X}              run it right away
   ${BRAND.cmd} build file${X}            make a program (--target web, windows, mac, linux, linux-arm, wasm)
   ${BRAND.cmd} film file${X}             render a 3D film to MP4 (--look film, --size 1080x1920, --still 2)
@@ -113,4 +115,4 @@ const cmds = {
 function done(o, note) { console.log(`${c('32', 'made')} ${o}${note ? ` ${c('2', `(${note})`)}` : ''}`); }
 function png(raw, W, H) { const tab = png.t ||= Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; }); const chunk = (n, d) => { const o = Buffer.alloc(12 + d.length); o.writeUInt32BE(d.length, 0); o.write(n, 4); d.copy(o, 8); let x = ~0; for (let i = 4; i < 8 + d.length; i++) x = tab[(x ^ o[i]) & 255] ^ (x >>> 8); o.writeUInt32BE(~x >>> 0, 8 + d.length); return o; }; const ih = Buffer.alloc(13); ih.writeUInt32BE(W, 0); ih.writeUInt32BE(H, 4); ih[8] = 8; ih[9] = 2; const rows = Buffer.alloc((W * 3 + 1) * H); for (let y = 0; y < H; y++) raw.copy(rows, y * (W * 3 + 1) + 1, y * W * 3, (y + 1) * W * 3); return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]); }
 process.stdout.on('error', () => process.exit(0));
-if (cmd === '--version' || cmd === '-v' || cmd === 'version') console.log(`${BRAND.name} ${BRAND.version}`); else if (!cmd || cmd === '--help' || cmd === '-h') cmds.help(); else if (cmds[cmd]) await cmds[cmd](); else if (cmd.endsWith(X)) { rest.unshift(cmd); await cmds.run(); } else die(`unknown command \`${cmd}\``, `${BRAND.cmd} help`);
+if (cmd === '--version' || cmd === '-v' || cmd === 'version') console.log(`${BRAND.name} ${BRAND.version}`); else if (!cmd || cmd === '--help' || cmd === '-h') cmds.help(); else if (cmds[cmd]) await cmds[cmd](); else if (isSrc(cmd)) { rest.unshift(cmd); await cmds.run(); } else die(`unknown command \`${cmd}\``, `${BRAND.cmd} help`);

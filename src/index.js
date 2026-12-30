@@ -12,13 +12,13 @@ export { emitC, emitWasm, emitGLSL, wrapShader, loadWasm, Panic, describe, rende
 
 // Check a program. `load(path, from)` finds modules. Returns errors as plain objects.
 export function check(file, src, load, mode = { all: true }, extra = null) {
-  const ck = new Checker(load); ck.elsewhere = (name) => { for (const m of ['film', 'ai', 'app']) { if (ck.files.has(`std/${m}.curtain`)) continue; const s = load(m)?.src; if (s && new RegExp(`^(fn|struct) ${name}\\b`, 'm').test(s)) return m; } return null; };
+  const ck = new Checker(load); ck.elsewhere = (name) => { for (const m of ['film', 'ai', 'app']) { if (ck.files.has(`std/${m}.ctn`)) continue; const s = load(m)?.src; if (s && new RegExp(`^(fn|struct) ${name}\\b`, 'm').test(s)) return m; } return null; };
   let prog = null; const own = ck.add(file, src);
   if (extra) extra(ck);
-  if (ck.files.has('std/film.curtain') && !ck.errors.length) for (const [n, sig] of [['camera', 'fn camera(t: f32) -> Camera = orbit()'], ['world', 'fn world(p: vec3, t: f32) -> Surf = sphere(p, 1.0).paint(vec3(0.8))']]) if (!ck.fns.has(n)) ck.errors.push(new Diag('E038', `a film needs a \`${n}\` function`, own.find((d) => d.film)?.tok || own[0]?.tok, { hint: `add \`${sig}\`` }));
+  if (ck.files.has('std/film.ctn') && !ck.errors.length) for (const [n, sig] of [['camera', 'fn camera(t: f32) -> Camera = orbit()'], ['world', 'fn world(p: vec3, t: f32) -> Surf = sphere(p, 1.0).paint(vec3(0.8))']]) if (!ck.fns.has(n)) ck.errors.push(new Diag('E038', `a film needs a \`${n}\` function`, own.find((d) => d.film)?.tok || own[0]?.tok, { hint: `add \`${sig}\`` }));
   if (ck.files.size) prog = ck.run(ck.errors.length ? { all: true } : mode);
   const seen = new Set(); const list = (ds) => ds.map((d) => describe(d, ck.files)).filter((d) => { const k = d.code + d.file + d.line + ':' + d.col + d.message; if (seen.has(k)) return false; seen.add(k); return true; });
-  for (const e of ck.errors) if (e.code === 'E038' && !e.tok) { e.tok = own[0]?.tok; const k = ck.fns.get('app')?.some((d) => !d.std) ? 'app' : own.some((d) => d.film) ? 'film' : null; if (k) { e.message = k === 'app' ? 'this is an app, not a command-line program' : 'this is a film, not a command-line program'; e.hint = k === 'app' ? 'build it with `--target web`, or just `curtain run` it' : 'render it with `curtain film`, or build it with `--target web`'; } }
+  for (const e of ck.errors) if (e.code === 'E038' && !e.tok) { e.tok = own[0]?.tok; const k = ck.fns.get('app')?.some((d) => !d.std) ? 'app' : own.some((d) => d.film) ? 'film' : null; if (k) { e.message = k === 'app' ? 'this is an app, not a command-line program' : 'this is a film, not a command-line program'; e.hint = k === 'app' ? `build it with \`--target web\`, or just run it: \`${BRAND.cmd} ${file}\`` : `render it with \`${BRAND.cmd} film ${file}\`, or build it with \`--target web\``; } }
   ck.errors.sort((a, b) => (a.tok && b.tok && a.tok.file === b.tok.file ? a.tok.pos - b.tok.pos : 0));
   const errors = list(ck.errors); return { ck, prog, errors, warnings: errors.length ? [] : list(ck.warnings), ok: !!prog };
 }

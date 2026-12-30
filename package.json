@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Curtain: one small compiled language for programs, apps and 3D films",
   "type": "module",
-  "bin": { "curtain": "bin/curtain.js" },
+  "bin": { "ctn": "bin/curtain.js", "curtain": "bin/curtain.js" },
   "main": "src/index.js",
   "engines": { "node": ">=18" },
   "files": ["bin", "src", "std", "web", "examples", "docs", "editors"],

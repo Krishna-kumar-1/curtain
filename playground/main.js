@@ -8,7 +8,7 @@ import { STD, EXAMPLES, GUIDE, BENCH } from './data.js';
 
 const $ = (id) => document.getElementById(id); const src = $('src'), hl = $('hl'), gut = $('gut'), info = $('info'), stage = $('stage'), under = $('under'), state = $('state');
 const css = document.createElement('style'); css.textContent = FILM_CSS + APP_CSS; document.head.append(css);
-const load = (p) => (STD[p] ? { file: `std/${p}.curtain`, src: STD[p], std: true } : null); const FILE = 'main.curtain';
+const load = (p) => (STD[p] ? { file: `std/${p}.ctn`, src: STD[p], std: true } : null); const FILE = 'main.ctn';
 const LIST = [['opening_night', 'Film: Opening Night'], ['donut', 'Film: Donut'], ['first_film', 'Film: Bouncing ball'], ['tour', 'Program: Quick tour'], ['spiral', 'AI: Train a neural network'], ['expenses', 'App: Expenses'], ['counter', 'App: Counter'], ['hello', 'Program: Hello']].filter(([k]) => EXAMPLES[k]);
 for (const [k, n] of LIST) $('pick').add(new Option(n, k)); $('pick').add(new Option('My code', 'mine')); $('pick').options[LIST.length].hidden = true;
 let last = null, view = null, worker = null, timer = 0, sched = 0, shown = '';

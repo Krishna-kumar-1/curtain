@@ -2,7 +2,7 @@
 
 This page is the whole language. Give it to an AI assistant (or read it yourself) and it can write correct Curtain. Every sample here is compiled by the test suite.
 
-Curtain is a small compiled language. One file becomes a native program, a web app, or a 3D film. Files end in `.curtain`.
+Curtain is a small compiled language. One file becomes a native program, a web app, or a 3D film. Files end in `.ctn`.
 
 ## Rules that differ from other languages
 
@@ -210,4 +210,4 @@ Also: `descend(mut x, g.d, rate)`, `softmax`, `cross_entropy(scores, answer)`, `
 
 ## Tools
 
-`curtain check file --json` gives `{ok, errors: [{code, message, line, col, hint, fix}]}`. `fix` holds an exact edit: replace the characters from `pos` to `end` with `text`. Then `curtain run`, `curtain test`, `curtain film`, `curtain build --target web`. Before changing a shared function, `curtain impact file name --json` lists everything that depends on it.
+`ctn check file --json` gives `{ok, errors: [{code, message, line, col, hint, fix}]}`. `fix` holds an exact edit: replace the characters from `pos` to `end` with `text`. Then `ctn run`, `ctn test`, `ctn film`, `ctn build --target web`. Before changing a shared function, `ctn impact file name --json` lists everything that depends on it.

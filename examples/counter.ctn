@@ -1,4 +1,4 @@
-// The smallest useful app. Build it with: curtain build counter.curtain --target web
+// The smallest useful app. Build it with: ctn build counter.ctn --target web
 use app
 
 struct State { count: i32 = 0, step: i32 = 1 }

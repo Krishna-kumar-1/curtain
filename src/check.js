@@ -20,7 +20,7 @@ export class Checker {
   // ---- loading ----
   use(path, fromFile, tok) {
     const r = this.load(path, fromFile);
-    if (!r) throw new Diag('E020', `can't find the module \`${path}\``, tok, { hint: 'built-in modules are `film` and `ai`. For your own file write use "./name.curtain"' });
+    if (!r) throw new Diag('E020', `can't find the module \`${path}\``, tok, { hint: 'built-in modules are `film` and `ai`. For your own file write use "./name.ctn"' });
     if (!this.files.has(r.file)) this.add(r.file, r.src, r.std);
   }
   add(file, src, std = false) {

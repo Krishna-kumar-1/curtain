@@ -1,6 +1,6 @@
 // Functions the compiler knows by name because they need more than a normal
 // signature can say: any-type arguments, growing lists, parallel maps, gradients.
-// Everything else lives in std/*.curtain and is written in Curtain itself.
+// Everything else lives in std/*.ctn and is written in Curtain itself.
 import { T, arr, vecT, heap, show } from './types.js';
 import { K, fxOf } from './lower.js';
 

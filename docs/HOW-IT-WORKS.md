@@ -29,7 +29,7 @@ Every value has one owner, and the owner frees it at the end of its block. Assig
 
 - No global variables, and every function that changes its argument says `mut`, at both ends.
 - `match` must cover every variant, so adding one shows every place that needs a decision.
-- The checker records who uses what. `curtain impact` reads that graph, and `curtain test` uses it to skip tests your edit can't reach.
+- The checker records who uses what. `ctn impact` reads that graph, and `ctn test` uses it to skip tests your edit can't reach.
 
 ## Tests
 

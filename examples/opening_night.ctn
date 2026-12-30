@@ -1,5 +1,5 @@
 // Opening Night: a curtain rises on a tiny planet. Picture and sound in one file.
-//   curtain film opening_night.curtain
+//   ctn film opening_night.ctn
 use film
 
 film "Opening Night" { size: 1280x720, fps: 30, length: 10s, samples: 64 }
