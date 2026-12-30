@@ -505,6 +505,7 @@ function open_(k) {
   reset();
   run();
 }
+$('link').hidden = !!window.claude; // inside claude.ai the page has no address of its own
 $('link').onclick = async () => {
   const same = src.value === EXAMPLES[pick];
   const u = new URL(location.href);
