@@ -1,0 +1,243 @@
+// Core language: numbers, text, lists, structs, enums, ownership.
+struct Point { x: f32, y: f32 = 2.0 }
+struct Team { name: str, members: [str] = [] }
+enum Shape { Circle(f32), Rect(f32, f32), Poly([Point]), Empty }
+enum Tree { Leaf(i32), Node([Tree]) }
+
+fn area(s: Shape) -> f32 = match s {
+  Circle(r) => PI * r * r
+  Rect(w, h) => w * h
+  Poly(ps) => f32(ps.len())
+  Empty => 0.0
+}
+fn total(t: Tree) -> i32 = match t {
+  Leaf(v) => v
+  Node(kids) => kids.map(|k| total(k)).sum()
+}
+fn add_member(mut t: Team, who: str) { t.members.push(who) }
+fn half(n: i32) -> i32? { if n % 2 == 0 { Some(n / 2) } else { None } }
+fn quarter(n: i32) -> i32? { let h = half(n)?
+  half(h) }
+fn read_age(s: str) -> Result<i32> {
+  match parse_int(s) { Some(n) => if n < 0 { Err("negative: {n}") } else { Ok(n) }
+    None => Err("not a number: {s}") }
+}
+fn next_year(s: str) -> Result<i32> { let a = read_age(s)?
+  Ok(a + 1) }
+op +(a: Point, b: Point) -> Point = Point(a.x + b.x, a.y + b.y)
+
+const WORDS = ["red", "green", "blue"]
+const LIMIT = 10
+const TABLE = range(5).map(|i| i * i)
+
+test "arithmetic and literals" {
+  assert 7 / 2 == 3
+  assert 7 % 3 == 1
+  assert -7 / 2 == -3
+  assert 0xff == 255
+  assert 1_000 == 1000
+  assert 1 << 4 == 16
+  assert (6 & 3) == 2 && (6 | 1) == 7 && (6 ^ 2) == 4
+  let big: i64 = 5_000_000_000
+  assert big * 2 == 10_000_000_000
+  let b: u8 = 250
+  assert b + 10 == 4
+  assert i32(3.9) == 3 && i32(-3.9) == -3
+  assert f32(1) / 4.0 == 0.25
+  assert 180deg > 3.14 && 180deg < 3.15
+  assert 250ms == 0.25
+}
+test "text" {
+  let name = "Curtain"
+  assert "Hi {name}!" == "Hi Curtain!"
+  assert "{1 + 2} {3.5} {true}" == "3 3.5 true"
+  assert "{3.14159:.2}" == "3.14"
+  assert "[{7:>4}]" == "[   7]" && "[{7:<4}]" == "[7   ]" && "[{7:04}]" == "[0007]"
+  assert name.len() == 7 && name.upper() == "CURTAIN" && name.lower() == "curtain"
+  assert "a,b,,c".split(",") == ["a", "b", "", "c"]
+  assert ["x", "y"].join("-") == "x-y"
+  assert "  pad ".trim() == "pad"
+  assert "hello world".contains("lo w") && !"abc".contains("z")
+  assert "hello".replace("l", "L") == "heLLo"
+  assert "नमस्ते".chars().len() == 6
+  assert "ab" < "b" && "ab" < "abc" && !("b" < "ab")
+  assert "one\ntwo\n".lines() == ["one", "two"]
+  assert " a  b c ".words() == ["a", "b", "c"]
+  assert "abc"[1] == 'b' && "abcdef"[2..4] == "cd" && "abc"[1..] == "bc"
+  assert parse_int(" -42 ") == Some(-42) && parse_int("4x") == None && parse_int("9999999999") == None
+  assert parse_float("2.5e3") == Some(2500.0) && parse_float("abc") == None
+  assert "=".repeat(5) == "====="
+  assert "\{braces\} \"quoted\"" == "\x7bbraces\x7d \"quoted\""
+}
+test "float printing" {
+  let a: f32 = 0.1
+  let b: f64 = 0.1
+  let c: f32 = 1e20
+  let d: f64 = 1.0 / 3.0
+  assert "{a} {b} {c} {d}" == "0.1 0.1 1e20 0.3333333333333333"
+  assert "{1.0} {-2.5} {1e-7}" == "1.0 -2.5 1e-7"
+  assert "{0.125:.2} {2.5:.0} {1.005:.2}" == "0.12 2 1.00"
+}
+test "lists" {
+  var xs = [3, 1, 2]
+  xs.push(5)
+  xs.sort()
+  assert xs == [1, 2, 3, 5]
+  assert xs.pop() == Some(5) && xs.len() == 3
+  assert xs.map(|x| x * 2) == [2, 4, 6]
+  assert xs.filter(|x| x > 1).len() == 2
+  assert xs.reduce(0, |a, b| a + b) == 6 && xs.sum() == 6
+  assert xs.reversed() == [3, 2, 1] && xs.index_of(3) == 2 && xs.contains(9) == false
+  assert xs.max_of() == Some(3) && xs[0..2] == [1, 2]
+  xs.insert(1, 9)
+  assert xs == [1, 9, 2, 3]
+  assert xs.remove(0) == 1 && xs == [9, 2, 3]
+  xs += [7, 8]
+  assert xs.len() == 5 && [1] + [2] == [1, 2]
+  let empty: [i32] = []
+  assert empty.is_empty() && empty.first() == None
+  var grid = fill(3, fill(2, 0))
+  grid[1][1] = 7
+  assert grid == [[0, 0], [0, 7], [0, 0]]
+  var names = ["b", "a", "c"]
+  names.sort()
+  assert names == ["a", "b", "c"]
+  names.sort_by(|a, b| a > b)
+  assert names[0] == "c"
+}
+test "big sort" {
+  var r = Rng(7)
+  var xs: [i32] = []
+  for _ in 0..5000 { xs.push(r.below(1000)) }
+  let before = xs.sum()
+  xs.sort()
+  for i in 1..xs.len() { assert xs[i - 1] <= xs[i] }
+  assert xs.sum() == before
+  var same = fill(3000, 1)
+  same.sort()
+  var up = range(3000)
+  up.sort_by(|a, b| b < a)
+  assert up[0] == 2999
+}
+test "values are independent copies" {
+  var a = [1, 2, 3]
+  var b = a
+  b.push(4)
+  b[0] = 100
+  assert a == [1, 2, 3] && b == [100, 2, 3, 4]
+  a = b
+  a.clear()
+  assert b.len() == 4 && a.len() == 0
+  var t = Team(name: "A")
+  add_member(mut t, "x")
+  t.add_member("y")
+  let copy = t
+  t.members[0] = "changed"
+  assert copy.members == ["x", "y"] && t.members == ["changed", "y"]
+  assert "{copy}" == "Team(name: \"A\", members: [\"x\", \"y\"])"
+}
+test "structs and operators" {
+  let p = Point(1.0) + Point(x: 2.0, y: 3.0)
+  assert p == Point(3.0, 5.0) && p.y == 5.0
+  assert "{p}" == "Point(x: 3.0, y: 5.0)"
+}
+test "enums and match" {
+  assert area(Circle(1.0)) > 3.14 && area(Shape.Rect(2.0, 3.0)) == 6.0 && area(Empty) == 0.0
+  assert area(Poly([Point(0.0), Point(1.0)])) == 2.0
+  assert total(Node([Leaf(1), Node([Leaf(2), Leaf(3)]), Leaf(4)])) == 10
+  let kind = match 7 { 0 => "zero"
+    1 | 2 | 3 => "few"
+    n if n > 5 => "many"
+    _ => "some" }
+  assert kind == "many"
+  assert "{Circle(2.0)} {Some(3)}" == "Circle(2.0) Some(3)"
+}
+test "missing values" {
+  assert half(4) == Some(2) && half(3) == None
+  assert quarter(12) == Some(3) && quarter(6) == None && quarter(5) == None
+  assert half(3) ?? 99 == 99 && (half(8) ?? 0) == 4
+  assert next_year("41") == Ok(42)
+  assert next_year("x") == Err("not a number: x") && next_year("-1") == Err("negative: -1")
+}
+test "loops" {
+  var n = 0
+  for i in 0..10 { if i == 3 { continue }
+    if i == 6 { break }
+    n += i }
+  assert n == 0 + 1 + 2 + 4 + 5
+  for i in 1..=3 { n += i }
+  assert n == 18
+  var w = 0
+  while true { w += 1
+    if w > 4 { break } }
+  assert w == 5
+  for i, word in WORDS { assert WORDS[i] == word }
+  var joined = ""
+  for ch in "abc".chars() { joined = ch + joined }
+  assert joined == "cba"
+}
+test "lambdas see and change outer values" {
+  let k = 10
+  var sum = 0
+  var log: [str] = []
+  [1, 2, 3].each(|x| { sum += x * k
+    log.push("{x}") })
+  assert sum == 60 && log == ["1", "2", "3"]
+  let outer = [1, 2].map(|a| [10, 20].map(|b| a * b + k).sum())
+  assert outer == [50, 80]
+}
+test "constants" {
+  assert WORDS.len() == 3 && LIMIT == 10 && TABLE == [0, 1, 4, 9, 16]
+}
+test "maps" {
+  var ages: Map<str, i32> = Map()
+  ages.set("asha", 31)
+  ages.set("ravi", 28)
+  ages.set("asha", 32)
+  assert ages.len() == 2 && ages.get("asha") == Some(32) && ages.get("zed") == None
+  assert ages.has("ravi") && ages.delete("ravi") && !ages.has("ravi")
+  var counts: Map<i32, i32> = Map()
+  for i in 0..1000 { let k = i % 97
+    counts.set(k, (counts.get(k) ?? 0) + 1) }
+  assert counts.len() == 97 && counts.get(0) == Some(11)
+}
+test "maths" {
+  fn_close(sin(1.0), 0.84147098)
+  fn_close(cos(100.0), 0.86231887)
+  fn_close(exp(1.0), 2.7182818)
+  fn_close(log(10.0), 2.3025851)
+  fn_close(pow(2.0, 0.5), 1.4142135)
+  fn_close(atan2(1.0, -1.0), 2.3561945)
+  fn_close(tanh(0.5), 0.46211716)
+  assert pow(-2.0, 3.0) < -7.99 && sqrt(16.0) == 4.0 && abs(-3) == 3 && min(2, 5) == 2
+  assert mod(-1.0, 3.0) == 2.0 && clamp(9, 0, 5) == 5 && round(2.5) == 3.0
+  let d: f64 = 2.0
+  assert sqrt(d * 2.0) == 2.0 && sin(d) > 0.909297426 && sin(d) < 0.909297427
+}
+fn fn_close(a: f32, b: f32) { assert abs(a - b) < 0.000002 * max(1.0, abs(b)) }
+test "vectors" {
+  let a = vec3(1.0, 2.0, 3.0)
+  assert a.zyx == vec3(3.0, 2.0, 1.0) && a.xy == vec2(1.0, 2.0) && dot(a, a) == 14.0
+  assert a * 2.0 + 1.0 == vec3(3, 5, 7) && cross(vec3(1, 0, 0), vec3(0, 1, 0)) == vec3(0, 0, 1)
+  var v = vec3(0.0)
+  v.y = 4.0
+  v += vec3(1.0)
+  assert v == vec3(1, 5, 1) && length(vec2(3, 4)) == 5.0 && -v == vec3(-1, -5, -1)
+  assert min(v, 2.0) == vec3(1, 2, 1) && "{v.xy}" == "vec2(1.0, 5.0)"
+}
+test "parallel map" {
+  let scale = 3
+  let xs = par_map(1000, |i| i * scale)
+  assert xs.len() == 1000 && xs[999] == 2997
+  let ys = par_map(5000, |i| sin(f32(i) * 0.01))
+  for i in 0..5000 { assert abs(ys[i] - sin(f32(i) * 0.01)) < 0.000001 }
+}
+test "order of evaluation" {
+  var r = [1, 2, 3]
+  let t = [bump(mut r), bump(mut r), r.len()]
+  assert t == [4, 5, 5]
+  let s = "{bump(mut r)}-{bump(mut r)}"
+  assert s == "6-7"
+}
+fn bump(mut xs: [i32]) -> i32 { xs.push(0)
+  xs.len() }

@@ -1,0 +1,12 @@
+import { Checker } from '../src/check.js'; import { emitC } from '../src/backend_c.js'; import { describe, render } from '../src/diag.js';
+import fs from 'fs'; import path from 'path'; import { execFileSync, spawnSync } from 'child_process';
+const std = new URL('../std/', import.meta.url).pathname;
+const load = (p, from) => { if (/^\.|\.curtain$/.test(p)) { const f = path.resolve(path.dirname(from || '.'), p); return fs.existsSync(f) ? { file: path.relative('.', f), src: fs.readFileSync(f, 'utf8') } : null; } const f = std + p + '.curtain'; return fs.existsSync(f) ? { file: `std/${p}.curtain`, src: fs.readFileSync(f, 'utf8'), std: true } : null; };
+const file = process.argv[2]; const rel = process.argv.includes('--release');
+const ck = new Checker(load); ck.add(file, fs.readFileSync(file, 'utf8')); const T_ = process.argv.includes('--tests'); const prog = ck.run(T_ ? { tests: true } : { roots: ['main'], all: true });
+for (const e of ck.errors.slice(0, 12)) console.log(render(describe(e, ck.files)));
+for (const e of ck.warnings) console.log('warning ' + e.message, describe(e, ck.files).line);
+if (!prog) process.exit(1);
+fs.writeFileSync('/tmp/out.c', emitC(prog, { release: rel })); if (prog.notes) console.error([...new Set(prog.notes)].join('\n'));
+execFileSync('clang', ['-w', '-O2', '-std=gnu11', '-fwrapv', ...(rel ? ['-O3', '-march=native'] : []), '/tmp/out.c', '-o', '/tmp/out', '-lm', '-lpthread'], { stdio: 'inherit' });
+const t = Date.now(); const r = spawnSync('/tmp/out', process.argv.slice(3).filter((x) => x !== '--release'), { stdio: 'inherit' }); console.error(`[exit ${r.status ?? r.signal}, ${Date.now() - t} ms]`);

@@ -1,0 +1,475 @@
+// The prelude: always available. Written in Curtain itself, so the same code
+// runs natively, in WebAssembly, and on SIMD lanes.
+
+enum Option<T> { None, Some(T) }
+enum Result<T> { Ok(T), Err(str) }
+
+const PI = 3.14159265
+const TAU = 6.28318531
+
+// ---- f32 maths (the GPU uses its own versions) ----
+fn sin(x: f32) -> f32 {
+  let q = floor(x * 0.636619772 + 0.5)
+  __sincos(x, q, i32(q))
+}
+fn cos(x: f32) -> f32 {
+  let q = floor(x * 0.636619772 + 0.5)
+  __sincos(x, q, i32(q) + 1)
+}
+fn __sincos(x: f32, q: f32, n: i32) -> f32 {
+  let r = ((x - q * 1.5703125) - q * 4.837512969970703125e-4) - q * 7.54978995489188216e-8
+  let z = r * r
+  let s = ((-1.9515295891e-4 * z + 8.3321608736e-3) * z - 1.6666654611e-1) * z * r + r
+  let c = ((2.443315711809948e-5 * z - 1.388731625493765e-3) * z + 4.166664568298827e-2) * z * z - 0.5 * z + 1.0
+  let v = if (n & 1) == 0 { s } else { c }
+  if (n & 2) == 0 { v } else { -v }
+}
+fn tan(x: f32) -> f32 = sin(x) / cos(x)
+fn exp(v: f32) -> f32 {
+  let x = min(max(v, -87.3), 88.7)
+  let n = floor(x * 1.44269504 + 0.5)
+  let r = (x - n * 0.693359375) + n * 2.12194440e-4
+  let p = ((((1.9875691500e-4 * r + 1.3981999507e-3) * r + 8.3334519073e-3) * r + 4.1665795894e-2) * r + 1.6666665459e-1) * r + 5.0000001201e-1
+  let y = p * r * r + r + 1.0
+  // Two steps of scaling keep the exponent in range near the limits.
+  let k = i32(n)
+  let h = k >> 1
+  let e = y * from_bits(u32(h + 127) << 23) * from_bits(u32(k - h + 127) << 23)
+  if v < -87.3 { 0.0 } else { e }
+}
+fn log(x: f32) -> f32 {
+  let b = bits(x)
+  var e = f32(i32(b >> 23) - 126)
+  var m = from_bits((b & 0x7fffff) | 0x3f000000)
+  if m < 0.707106781 { e -= 1.0
+    m = m + m - 1.0 } else { m -= 1.0 }
+  let z = m * m
+  var y = (((((((7.0376836292e-2 * m - 1.1514610310e-1) * m + 1.1676998740e-1) * m - 1.2420140846e-1) * m + 1.4249322787e-1) * m - 1.6668057665e-1) * m + 2.0000714765e-1) * m - 2.4999993993e-1) * m + 3.3333331174e-1
+  y = y * m * z - 2.12194440e-4 * e - 0.5 * z
+  let r = m + y + 0.693359375 * e
+  if x > 0.0 { r } else { if x == 0.0 { from_bits(0xff800000) } else { from_bits(0x7fc00000) } }
+}
+fn pow(x: f32, y: f32) -> f32 {
+  if y == 0.0 { return 1.0 }
+  if x == 0.0 { return 0.0 }
+  let r = exp(y * log(abs(x)))
+  if x > 0.0 { return r }
+  let k = floor(y)
+  if k != y { return from_bits(0x7fc00000) }
+  if k - 2.0 * floor(k * 0.5) == 0.0 { r } else { -r }
+}
+fn atan(v: f32) -> f32 {
+  let a = abs(v)
+  var x = a
+  var y = 0.0
+  if a > 2.414213562 { y = 1.5707963268
+    x = -1.0 / a } else { if a > 0.4142135624 { y = 0.7853981634
+      x = (a - 1.0) / (a + 1.0) } }
+  let z = x * x
+  let r = y + (((8.05374449538e-2 * z - 1.38776856032e-1) * z + 1.99777106478e-1) * z - 3.33329491539e-1) * z * x + x
+  if v < 0.0 { -r } else { r }
+}
+fn atan2(y: f32, x: f32) -> f32 {
+  if x == 0.0 { return if y > 0.0 { 1.5707963268 } else { if y < 0.0 { -1.5707963268 } else { 0.0 } } }
+  let a = atan(y / x)
+  if x > 0.0 { a } else { if y < 0.0 { a - 3.1415926536 } else { a + 3.1415926536 } }
+}
+fn asin(x: f32) -> f32 = atan2(x, sqrt(max(0.0, 1.0 - x * x)))
+fn acos(x: f32) -> f32 = atan2(sqrt(max(0.0, 1.0 - x * x)), x)
+fn tanh(x: f32) -> f32 {
+  if abs(x) < 0.05 { return x - x * x * x / 3.0 }
+  let e = exp(2.0 * min(max(x, -40.0), 40.0))
+  (e - 1.0) / (e + 1.0)
+}
+fn log2(x: f32) -> f32 = log(x) * 1.44269504
+fn round(x: f32) -> f32 = floor(x + 0.5)
+fn round(x: f64) -> f64 = floor(x + 0.5)
+fn fract(x: f32) -> f32 = x - floor(x)
+fn mod(x: f32, y: f32) -> f32 = x - y * floor(x / y)
+fn mod(x: f64, y: f64) -> f64 = x - y * floor(x / y)
+fn sign(x: f32) -> f32 = if x > 0.0 { 1.0 } else { if x < 0.0 { -1.0 } else { 0.0 } }
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 = min(max(x, lo), hi)
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 = min(max(x, lo), hi)
+fn clamp(x: f64, lo: f64, hi: f64) -> f64 = min(max(x, lo), hi)
+fn clamp(v: vec3, lo: f32, hi: f32) -> vec3 = min(max(v, lo), hi)
+fn mix(a: f32, b: f32, t: f32) -> f32 = a + (b - a) * t
+fn mix(a: f64, b: f64, t: f64) -> f64 = a + (b - a) * t
+fn mix(a: vec2, b: vec2, t: f32) -> vec2 = a + (b - a) * t
+fn mix(a: vec3, b: vec3, t: f32) -> vec3 = a + (b - a) * t
+fn mix(a: vec4, b: vec4, t: f32) -> vec4 = a + (b - a) * t
+fn step(edge: f32, x: f32) -> f32 = if x < edge { 0.0 } else { 1.0 }
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+  let t = clamp((x - a) / (b - a), 0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+// ---- vectors ----
+fn dot(a: vec2, b: vec2) -> f32 = a.x * b.x + a.y * b.y
+fn dot(a: vec3, b: vec3) -> f32 = a.x * b.x + a.y * b.y + a.z * b.z
+fn dot(a: vec4, b: vec4) -> f32 = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+fn cross(a: vec3, b: vec3) -> vec3 = vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+fn length(v: vec2) -> f32 = sqrt(dot(v, v))
+fn length(v: vec3) -> f32 = sqrt(dot(v, v))
+fn length(v: vec4) -> f32 = sqrt(dot(v, v))
+fn distance(a: vec2, b: vec2) -> f32 = length(a - b)
+fn distance(a: vec3, b: vec3) -> f32 = length(a - b)
+fn normalize(v: vec2) -> vec2 = v / max(length(v), 1e-20)
+fn normalize(v: vec3) -> vec3 = v / max(length(v), 1e-20)
+fn reflect(d: vec3, n: vec3) -> vec3 = d - n * (2.0 * dot(d, n))
+fn refract(d: vec3, n: vec3, eta: f32) -> vec3 {
+  let c = dot(n, d)
+  let k = 1.0 - eta * eta * (1.0 - c * c)
+  if k < 0.0 { vec3(0.0) } else { d * eta - n * (eta * c + sqrt(k)) }
+}
+fn sin(v: vec3) -> vec3 = vec3(sin(v.x), sin(v.y), sin(v.z))
+fn cos(v: vec3) -> vec3 = vec3(cos(v.x), cos(v.y), cos(v.z))
+fn exp(v: vec3) -> vec3 = vec3(exp(v.x), exp(v.y), exp(v.z))
+fn pow(v: vec3, e: f32) -> vec3 = vec3(pow(v.x, e), pow(v.y, e), pow(v.z, e))
+fn fract(v: vec2) -> vec2 = v - floor(v)
+fn fract(v: vec3) -> vec3 = v - floor(v)
+fn mod(v: vec2, m: f32) -> vec2 = v - floor(v / m) * m
+fn mod(v: vec3, m: f32) -> vec3 = v - floor(v / m) * m
+fn max_of(v: vec3) -> f32 = max(v.x, max(v.y, v.z))
+fn min_of(v: vec3) -> f32 = min(v.x, min(v.y, v.z))
+fn rotate(p: vec2, angle: f32) -> vec2 {
+  let c = cos(angle)
+  let s = sin(angle)
+  vec2(c * p.x - s * p.y, s * p.x + c * p.y)
+}
+
+// ---- lists ----
+fn is_empty<T>(xs: [T]) -> bool = xs.len() == 0
+fn is_empty(s: str) -> bool = s.len() == 0
+fn pop<T>(mut xs: [T]) -> T? { if xs.len() == 0 { None } else { Some(__pop(mut xs)) } }
+fn first<T>(xs: [T]) -> T? { if xs.len() == 0 { None } else { Some(xs[0]) } }
+fn last<T>(xs: [T]) -> T? { if xs.len() == 0 { None } else { Some(xs[xs.len() - 1]) } }
+fn get<T>(xs: [T], i: i32) -> T? { if i < 0 || i >= xs.len() { None } else { Some(xs[i]) } }
+fn insert<T>(mut xs: [T], at: i32, value: T) {
+  xs.push(value)
+  var i = xs.len() - 1
+  while i > at { xs.swap(i, i - 1)
+    i -= 1 }
+}
+fn remove<T>(mut xs: [T], at: i32) -> T {
+  for i in at..xs.len() - 1 { xs.swap(i, i + 1) }
+  __pop(mut xs)
+}
+fn map<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
+  var out: [U] = []
+  out.reserve(xs.len())
+  for x in xs { out.push(f(x)) }
+  out
+}
+fn filter<T>(xs: [T], keep: fn(T) -> bool) -> [T] {
+  var out: [T] = []
+  for x in xs { if keep(x) { out.push(x) } }
+  out
+}
+fn reduce<T, U>(xs: [T], start: U, f: fn(U, T) -> U) -> U {
+  var acc = start
+  for x in xs { acc = f(acc, x) }
+  acc
+}
+fn each<T>(xs: [T], f: fn(T)) { for x in xs { f(x) } }
+fn any<T>(xs: [T], f: fn(T) -> bool) -> bool { for x in xs { if f(x) { return true } }
+  false }
+fn all<T>(xs: [T], f: fn(T) -> bool) -> bool { for x in xs { if !f(x) { return false } }
+  true }
+fn find<T>(xs: [T], f: fn(T) -> bool) -> T? { for x in xs { if f(x) { return Some(x) } }
+  None }
+fn index_of<T>(xs: [T], value: T) -> i32 { for i, x in xs { if x == value { return i } }
+  -1 }
+fn contains<T>(xs: [T], value: T) -> bool { for x in xs { if x == value { return true } }
+  false }
+fn reversed<T>(xs: [T]) -> [T] {
+  var out: [T] = []
+  var i = xs.len() - 1
+  while i >= 0 { out.push(xs[i])
+    i -= 1 }
+  out
+}
+fn range(n: i32) -> [i32] { var out: [i32] = []
+  for i in 0..n { out.push(i) }
+  out }
+fn sum(xs: [f32]) -> f32 { var s: f32 = 0.0
+  for x in xs { s += x }
+  s }
+fn sum(xs: [f64]) -> f64 { var s: f64 = 0.0
+  for x in xs { s += x }
+  s }
+fn sum(xs: [i32]) -> i32 { var s = 0
+  for x in xs { s += x }
+  s }
+fn sum(xs: [i64]) -> i64 { var s: i64 = 0
+  for x in xs { s += x }
+  s }
+fn max_of<T>(xs: [T]) -> T? { if xs.len() == 0 { return None }
+  var m = xs[0]
+  for x in xs { if m < x { m = x } }
+  Some(m) }
+fn min_of<T>(xs: [T]) -> T? { if xs.len() == 0 { return None }
+  var m = xs[0]
+  for x in xs { if x < m { m = x } }
+  Some(m) }
+fn sort<T>(mut xs: [T]) { let n = xs.len()
+  __sort(mut xs, 0, n - 1, 40, |a, b| a < b) }
+fn sort_by<T>(mut xs: [T], less: fn(T, T) -> bool) { let n = xs.len()
+  __sort(mut xs, 0, n - 1, 40, less) }
+fn sorted<T>(xs: [T]) -> [T] { var out = xs
+  out.sort()
+  out }
+fn __sort<T>(mut xs: [T], from: i32, to: i32, depth: i32, less: fn(T, T) -> bool) {
+  var lo = from
+  var hi = to
+  while hi - lo > 14 {
+    if depth == 0 { __heapsort(mut xs, lo, hi, less)
+      return }
+    let mid = lo + (hi - lo) / 2
+    if less(xs[mid], xs[lo]) { xs.swap(mid, lo) }
+    if less(xs[hi], xs[lo]) { xs.swap(hi, lo) }
+    if less(xs[hi], xs[mid]) { xs.swap(hi, mid) }
+    xs.swap(mid, hi - 1)
+    let p = hi - 1
+    var i = lo
+    var j = hi - 1
+    while true {
+      i += 1
+      while less(xs[i], xs[p]) { i += 1 }
+      j -= 1
+      while less(xs[p], xs[j]) { j -= 1 }
+      if i >= j { break }
+      xs.swap(i, j)
+    }
+    xs.swap(i, hi - 1)
+    if i - lo < hi - i { __sort(mut xs, lo, i - 1, depth - 1, less)
+      lo = i + 1 } else { __sort(mut xs, i + 1, hi, depth - 1, less)
+      hi = i - 1 }
+  }
+  for i in lo + 1..hi + 1 {
+    var j = i
+    while j > lo && less(xs[j], xs[j - 1]) { xs.swap(j, j - 1)
+      j -= 1 }
+  }
+}
+fn __heapsort<T>(mut xs: [T], lo: i32, hi: i32, less: fn(T, T) -> bool) {
+  let n = hi - lo + 1
+  var start = n / 2 - 1
+  while start >= 0 { __sift(mut xs, lo, start, n, less)
+    start -= 1 }
+  var end = n - 1
+  while end > 0 { xs.swap(lo, lo + end)
+    __sift(mut xs, lo, 0, end, less)
+    end -= 1 }
+}
+fn __sift<T>(mut xs: [T], lo: i32, start: i32, n: i32, less: fn(T, T) -> bool) {
+  var root = start
+  while root * 2 + 1 < n {
+    var c = root * 2 + 1
+    if c + 1 < n && less(xs[lo + c], xs[lo + c + 1]) { c += 1 }
+    if !less(xs[lo + root], xs[lo + c]) { return }
+    xs.swap(lo + root, lo + c)
+    root = c
+  }
+}
+fn __append<T>(mut a: [T], b: [T]) { a.reserve(a.len() + b.len())
+  for x in b { a.push(x) } }
+fn __fill<T>(n: i32, value: T) -> [T] { var out: [T] = []
+  for _ in 0..n { out.push(value) }
+  out }
+fn __slice<T>(xs: [T], lo: i32, hi: i32) -> [T] { var out: [T] = []
+  if lo < 0 || hi > xs.len() || lo > hi { panic("slice {lo}..{hi} is out of range for a list of {xs.len()}") }
+  for i in lo..hi { out.push(xs[i]) }
+  out }
+fn __eq_list<T>(a: [T], b: [T]) -> bool { if a.len() != b.len() { return false }
+  for i, x in a { if x != b[i] { return false } }
+  true }
+fn __fmt_list<T>(mut out: str, xs: [T]) { out += "["
+  for i, x in xs { if i > 0 { out += ", " }
+    __fmt_item(mut out, x) }
+  out += "]" }
+fn __fmt_item(mut out: str, s: str) { __quote(mut out, s) }
+fn __fmt_item<T>(mut out: str, x: T) { out += str(x) }
+fn __quote(mut out: str, s: str) { out += "\""
+  out += s
+  out += "\"" }
+fn __pad(mut out: str, from: i32, width: i32, left: bool, with: u8) {
+  let body = out[from..]
+  let gap = width - body.count_chars()
+  if gap <= 0 { return }
+  let fill = text(fill(gap, with))
+  out = if left { out + fill } else { out[..from] + fill + body }
+}
+
+// ---- options and results ----
+fn is_some<T>(o: T?) -> bool = match o { Some(_) => true, None => false }
+fn is_none<T>(o: T?) -> bool = match o { Some(_) => false, None => true }
+fn unwrap<T>(o: T?) -> T = match o { Some(v) => v, None => panic("unwrap() on a missing value") }
+fn is_ok<T>(r: Result<T>) -> bool = match r { Ok(_) => true, Err(_) => false }
+fn unwrap<T>(r: Result<T>) -> T = match r { Ok(v) => v, Err(e) => panic("unwrap() on an error: {e}") }
+fn __opt_text(ok: bool, s: str) -> str? = if ok { Some(s) } else { None }
+
+// ---- text ----
+fn count_chars(s: str) -> i32 { var n = 0
+  for i in 0..s.len() { if (s[i] & 0xc0) != 0x80 { n += 1 } }
+  n }
+fn chars(s: str) -> [str] {
+  var out: [str] = []
+  var i = 0
+  while i < s.len() { var j = i + 1
+    while j < s.len() && (s[j] & 0xc0) == 0x80 { j += 1 }
+    out.push(s[i..j])
+    i = j }
+  out
+}
+fn find(s: str, part: str, from: i32 = 0) -> i32? {
+  var i = from
+  while i + part.len() <= s.len() { if __at(s, i, part) { return Some(i) }
+    i += 1 }
+  None
+}
+fn __at(s: str, i: i32, part: str) -> bool {
+  if i + part.len() > s.len() { return false }
+  for j in 0..part.len() { if s[i + j] != part[j] { return false } }
+  true
+}
+fn contains(s: str, part: str) -> bool = s.find(part).is_some()
+fn starts_with(s: str, part: str) -> bool = __at(s, 0, part)
+fn ends_with(s: str, part: str) -> bool = s.len() >= part.len() && __at(s, s.len() - part.len(), part)
+fn split(s: str, sep: str) -> [str] {
+  if sep.len() == 0 { return s.chars() }
+  var out: [str] = []
+  var at = 0
+  while true { match s.find(sep, at) {
+      Some(i) => { out.push(s[at..i])
+        at = i + sep.len() }
+      None => { out.push(s[at..])
+        return out }
+    } }
+}
+fn lines(s: str) -> [str] {
+  var out = s.split("\n")
+  if out.len() > 0 && out[out.len() - 1].len() == 0 { let _x = out.pop() }
+  out.map(|l| if l.ends_with("\r") { l[..l.len() - 1] } else { l })
+}
+fn __space(b: u8) -> bool = b == ' ' || b == '\t' || b == '\n' || b == '\r'
+fn trim(s: str) -> str {
+  var a = 0
+  var b = s.len()
+  while a < b && __space(s[a]) { a += 1 }
+  while b > a && __space(s[b - 1]) { b -= 1 }
+  s[a..b]
+}
+fn words(s: str) -> [str] {
+  var out: [str] = []
+  var i = 0
+  while i < s.len() {
+    while i < s.len() && __space(s[i]) { i += 1 }
+    let a = i
+    while i < s.len() && !__space(s[i]) { i += 1 }
+    if i > a { out.push(s[a..i]) }
+  }
+  out
+}
+fn join(xs: [str], sep: str) -> str { var out = ""
+  for i, x in xs { if i > 0 { out += sep }
+    out += x }
+  out }
+fn replace(s: str, from: str, to: str) -> str = s.split(from).join(to)
+fn repeat(s: str, n: i32) -> str { var out = ""
+  for _ in 0..n { out += s }
+  out }
+fn upper(s: str) -> str = text(s.bytes().map(|b| if b >= 'a' && b <= 'z' { b - 32 } else { b }))
+fn lower(s: str) -> str = text(s.bytes().map(|b| if b >= 'A' && b <= 'Z' { b + 32 } else { b }))
+fn parse_int(s: str) -> i32? {
+  let t = s.trim()
+  var i = 0
+  let neg = t.len() > 0 && t[0] == '-'
+  if neg || (t.len() > 0 && t[0] == '+') { i = 1 }
+  if i >= t.len() { return None }
+  var v: i64 = 0
+  while i < t.len() {
+    if t[i] < '0' || t[i] > '9' { return None }
+    v = v * 10 + i64(t[i] - '0')
+    if v > 2147483648 { return None }
+    i += 1
+  }
+  if neg { v = -v }
+  if v > 2147483647 { None } else { Some(i32(v)) }
+}
+fn parse_float(s: str) -> f64? { let v = __str2f(s.trim())
+  if v == v { Some(v) } else { None } }
+
+// ---- files and input ----
+fn read_file(path: str) -> str? = __read_file(path)
+fn write_file(path: str, data: str) -> bool = __write_file(path, data)
+fn write_file(path: str, data: [u8]) -> bool = __write_file(path, data)
+fn read_line() -> str? = __read_line()
+fn args() -> [str] { var out: [str] = []
+  for i in 0..__arg_count() { out.push(__arg(i)) }
+  out }
+
+// ---- hashing, maps, random numbers ----
+fn hash(x: u32) -> u32 {
+  var h = x * 747796405 + 2891336453
+  h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737
+  (h >> 22) ^ h
+}
+fn hash(x: i32) -> u32 = hash(u32(x))
+fn hash(x: i64) -> u32 = hash(u32(x) ^ (u32(x >> 32) * 31))
+fn hash(s: str) -> u32 { var h: u32 = 2166136261
+  for i in 0..s.len() { h = (h ^ u32(s[i])) * 16777619 }
+  hash(h) }
+
+struct Map<K, V> { ks: [K] = [], vs: [V] = [], slots: [i32] = [] }
+fn len<K, V>(m: Map<K, V>) -> i32 = m.ks.len()
+fn keys<K, V>(m: Map<K, V>) -> [K] = m.ks
+fn values<K, V>(m: Map<K, V>) -> [V] = m.vs
+fn __slot<K, V>(m: Map<K, V>, key: K) -> i32 {
+  let mask = m.slots.len() - 1
+  var i = i32(hash(key) & u32(mask))
+  while m.slots[i] >= 0 && m.ks[m.slots[i]] != key { i = (i + 1) & mask }
+  i
+}
+fn has<K, V>(m: Map<K, V>, key: K) -> bool = m.ks.len() > 0 && m.slots[__slot(m, key)] >= 0
+fn get<K, V>(m: Map<K, V>, key: K) -> V? {
+  if m.ks.len() == 0 { return None }
+  let at = m.slots[__slot(m, key)]
+  if at < 0 { None } else { Some(m.vs[at]) }
+}
+fn __grow<K, V>(mut m: Map<K, V>, size: i32) {
+  m.slots = fill(size, -1)
+  for i in 0..m.ks.len() { let s = __slot(m, m.ks[i])
+    m.slots[s] = i }
+}
+fn set<K, V>(mut m: Map<K, V>, key: K, value: V) {
+  if (m.ks.len() + 1) * 4 > m.slots.len() * 3 { let size = max(8, m.slots.len() * 2)
+    __grow(mut m, size) }
+  let s = __slot(m, key)
+  let at = m.slots[s]
+  if at >= 0 { m.vs[at] = value
+    return }
+  m.slots[s] = m.ks.len()
+  m.ks.push(key)
+  m.vs.push(value)
+}
+fn delete<K, V>(mut m: Map<K, V>, key: K) -> bool {
+  if m.ks.len() == 0 { return false }
+  let at = m.slots[__slot(m, key)]
+  if at < 0 { return false }
+  let end = m.ks.len() - 1
+  m.ks.swap(at, end)
+  m.vs.swap(at, end)
+  let _k = m.ks.pop()
+  let _v = m.vs.pop()
+  let size = m.slots.len()
+  __grow(mut m, size)
+  true
+}
+
+struct Rng { state: u32 = 1 }
+fn next(mut r: Rng) -> u32 { r.state = r.state * 747796405 + 2891336453
+  hash(r.state) }
+fn float(mut r: Rng) -> f32 = f32(r.next() >> 8) * 5.9604645e-8
+fn between(mut r: Rng, lo: f32, hi: f32) -> f32 = lo + (hi - lo) * r.float()
+fn below(mut r: Rng, n: i32) -> i32 = i32(r.next() % u32(n))
+fn normal(mut r: Rng) -> f32 = sqrt(-2.0 * log(max(r.float(), 1e-9))) * cos(TAU * r.float())

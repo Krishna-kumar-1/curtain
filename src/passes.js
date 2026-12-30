@@ -1,0 +1,65 @@
+// After lowering: keep only reachable functions, turn copies into moves when the
+// source is never used again, order the constants, and mark what has side effects.
+import { heap } from './types.js';
+import { Diag } from './diag.js';
+
+export function kids(e) {
+  switch (e.op) {
+    case 'fld': case 'comp': case 'cast': case 'neg': case 'not': case 'clone': case 'take': case 'retag': return [e.e];
+    case 'idx': return [e.a, e.i];
+    case 'bin': case 'cmp': case 'and': case 'or': return [e.a, e.b];
+    case 'sel': return [e.c, e.a, e.b];
+    case 'call': case 'intr': case 'vec': case 'mk': return e.args.filter(Boolean);
+    case 'list': return e.els;
+    case 'parmap': return [e.n, ...e.args];
+    default: return [];
+  }
+}
+export function walkE(e, fn) { fn(e); for (const k of kids(e)) walkE(k, fn); }
+export function stmtEs(s) { switch (s.op) { case 'let': case 'ex': return [s.e]; case 'set': return [s.p, s.e]; case 'if': return [s.c]; case 'ret': return s.e ? [s.e] : []; case 'for': return [s.a, s.b]; case 'dropp': return [s.p]; default: return []; } }
+export function stmtBlocks(s) { switch (s.op) { case 'if': return s.b ? [s.a, s.b] : [s.a]; case 'loop': case 'for': case 'blk': return [s.body]; default: return []; } }
+export function walkS(b, fnS, fnE) { for (const s of b) { fnS && fnS(s); if (fnE) for (const e of stmtEs(s)) walkE(e, fnE); for (const k of stmtBlocks(s)) walkS(k, fnS, fnE); } }
+
+const IO = new Set(['print', 'eprint', 'out', 'read_file', 'write_file', 'read_line', 'now', 'arg', 'arg_count']);
+
+function moves(f) {
+  // Number every statement; a copy whose source has no later mention (and none in the same statement) becomes a move.
+  const last = new Map(), count = new Map(); let n = 0;
+  walkS(f.body, (s) => { s.n = ++n; for (const e of stmtEs(s)) walkE(e, (x) => { if (x.op === 'loc') { last.set(x.l, s.n); const k = s.n + ':' + x.l.id; count.set(k, (count.get(k) || 0) + 1); } }); });
+  walkS(f.body, (s) => { for (const e of stmtEs(s)) walkE(e, (x) => {
+    if (x.op === 'clone' && !x.keep && x.e.op === 'loc' && x.e.l.owned && x.e.l.loop === x.loop && last.get(x.e.l) === s.n && count.get(s.n + ':' + x.e.l.id) === 1) x.op = 'take';
+  }); });
+}
+
+export function finish(ck, roots, tests) {
+  const seen = new Set(); const order = []; const globals = new Map();
+  const visit = (f) => {
+    if (seen.has(f)) return; seen.add(f); if (!f.body) return; if (!f.moved) { moves(f); f.moved = true; }
+    f.calls = new Set(); f.globs = new Set(); f.io = false;
+    walkS(f.body, null, (e) => {
+      if (e.op === 'call') f.calls.add(e.f); if (e.op === 'parmap') { f.calls.add(e.f); f.par = true; (f.pars ||= []).push(e); }
+      if (e.op === 'glob') f.globs.add(e.g); if (e.op === 'intr' && IO.has(e.n)) f.io = true;
+    });
+    walkS(f.body, (s) => { if ((s.op === 'set' || s.op === 'dropp') && s.p.root?.init) f.io = true; });
+    for (const g of f.calls) visit(g); for (const g of f.globs) { if (!globals.has(g)) { globals.set(g, g); visit(g.init); } }
+    order.push(f);
+  };
+  roots.forEach(visit);
+  // Side effects spread to callers.
+  for (let ch = true; ch;) { ch = false; for (const f of order) if (!f.io && [...f.calls].some((g) => g.io)) { f.io = true; ch = true; } }
+  for (const f of order) for (const p of f.pars || []) if (p.f.io) ck.errors.push(new Diag('E069', 'the function given to `par_map` can\'t print, read files or use `grad`', p.tok, { hint: 'many items run at the same time, so the order would be random; return values and print them afterwards' }));
+  // Constants in dependency order.
+  const gs = []; const done = new Set();
+  const deep = (f, acc, st) => { if (st.has(f)) return; st.add(f); for (const g of f.globs || []) acc.add(g); for (const c of f.calls || []) deep(c, acc, st); };
+  const put = (g) => { if (done.has(g)) return; done.add(g); const acc = new Set(); deep(g.init, acc, new Set()); for (const d of acc) put(d); gs.push(g); };
+  for (const g of globals.keys()) put(g);
+  if (ck.errors.length) return null;
+  return { fns: order, globals: gs, roots, tests, ck };
+}
+
+// Every type that needs a clone/drop helper, for the backends.
+export function heapTypes(prog) {
+  const out = new Set(); const add = (t) => { if (!t || !heap(t) || out.has(t)) return; if (t.el) add(t.el); if (t.fields) t.fields.forEach((f) => add(f.t)); out.add(t); };
+  for (const f of prog.fns) { f.locals.forEach((l) => add(l.t)); add(f.ret); }
+  return [...out];
+}
