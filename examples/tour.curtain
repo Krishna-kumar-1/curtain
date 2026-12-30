@@ -1,0 +1,39 @@
+// A quick tour. Edit anything, then press Run.
+struct Item { name: str, price: f32, count: i32 = 1 }
+
+enum Payment { Cash, Card(str), Split(i32) }
+
+fn cost(i: Item) -> f32 = i.price * f32(i.count)
+
+fn bill(items: [Item]) -> f32 = items.map(|i| cost(i)).sum()
+
+fn describe(p: Payment) -> str = match p {
+  Cash => "in cash"
+  Card(last) => "with the card ending {last}"
+  Split(n) => "split {n} ways"
+}
+
+// `T?` may be missing, and the compiler makes you handle that.
+fn cheapest(items: [Item]) -> str? {
+  var best = items.first()?
+  for i in items { if i.price < best.price { best = i } }
+  Some(best.name)
+}
+
+fn main() {
+  var cart = [Item("Tea", 20.0, 3), Item("Samosa", 15.0, 4)]
+  cart.push(Item("Cake", 350.0))
+
+  for i in cart { print("{i.name:<10} {i.count:>2} x {i.price:>7.2}") }
+  print("Total {bill(cart):.2}, paid {describe(Card("4417"))}")
+  print("Cheapest:", cheapest(cart) ?? "nothing yet")
+
+  // Every core and every SIMD lane, from one line.
+  let start = now()
+  let roots = par_map(2_000_000, |i| sqrt(f32(i)))
+  print("{roots.len()} square roots in {(now() - start) * 1000.0:.1} ms")
+}
+
+test "bill adds up" {
+  assert bill([Item("a", 2.0, 2), Item("b", 1.5)]) == 5.5
+}

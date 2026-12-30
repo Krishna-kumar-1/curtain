@@ -223,9 +223,9 @@ class Parser {
       case 'const': this.err('`const` goes at the top level', t, { hint: 'inside a function use `let`' });
     }
     if (this.is('{')) { const b = this.block(); return { k: 'blk', body: b, tok: t }; }
-    if (t.k === 'id' && this.peek().k === 'id' && !this.peek().nl) {
+    if (t.k === 'id' && ['id', 'int', 'float', 'str'].includes(this.peek().k) && !this.peek().nl) {
       const c = { int: 'let', auto: 'var', elif: 'else if', mut: 'var', elsif: 'else if' }[t.v] || closest(t.v, [...KEYWORDS]);
-      this.err(`\`${t.v} ${this.peek().v}\` isn't something Curtain understands`, t, c ? { hint: `did you mean \`${c}\`?`, fix: { file: this.file, pos: t.pos, end: t.end, text: c } } : {});
+      this.err(`\`${this.src.slice(t.pos, this.peek().end)}\` isn't something Curtain understands`, t, c ? { hint: `did you mean \`${c}\`?`, fix: { file: this.file, pos: t.pos, end: t.end, text: c } } : {});
     }
     const e = this.expr();
     if (this.t.k === 'op' && ASSIGN.has(this.t.v)) {

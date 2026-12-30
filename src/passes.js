@@ -31,11 +31,11 @@ function moves(f) {
   }); });
 }
 
-export function finish(ck, roots, tests) {
-  const seen = new Set(); const order = []; const globals = new Map();
+export function finish(ck, roots, tests, every = []) {
+  let seen = new Set(), order = [], globals = new Map();
   const visit = (f) => {
     if (seen.has(f)) return; seen.add(f); if (!f.body) return; if (!f.moved) { moves(f); f.moved = true; }
-    f.calls = new Set(); f.globs = new Set(); f.io = false;
+    f.calls = new Set(); f.globs = new Set(); f.io = false; f.pars = null;
     walkS(f.body, null, (e) => {
       if (e.op === 'call') f.calls.add(e.f); if (e.op === 'parmap') { f.calls.add(e.f); f.par = true; (f.pars ||= []).push(e); }
       if (e.op === 'glob') f.globs.add(e.g); if (e.op === 'intr' && IO.has(e.n)) f.io = true;
@@ -44,10 +44,13 @@ export function finish(ck, roots, tests) {
     for (const g of f.calls) visit(g); for (const g of f.globs) { if (!globals.has(g)) { globals.set(g, g); visit(g.init); } }
     order.push(f);
   };
-  roots.forEach(visit);
+  // Look at every function for mistakes first, then keep only what the program can reach.
+  every.forEach(visit); roots.forEach(visit);
   // Side effects spread to callers.
   for (let ch = true; ch;) { ch = false; for (const f of order) if (!f.io && [...f.calls].some((g) => g.io)) { f.io = true; ch = true; } }
   for (const f of order) for (const p of f.pars || []) if (p.f.io) ck.errors.push(new Diag('E069', 'the function given to `par_map` can\'t print, read files or use `grad`', p.tok, { hint: 'many items run at the same time, so the order would be random; return values and print them afterwards' }));
+  if (ck.errors.length) return null;
+  if (every.length) { const io = new Set(order.filter((f) => f.io)); seen = new Set(); order = []; globals = new Map(); roots.forEach(visit); order.forEach((f) => { f.io = io.has(f); }); }
   // Constants in dependency order.
   const gs = []; const done = new Set();
   const deep = (f, acc, st) => { if (st.has(f)) return; st.add(f); for (const g of f.globs || []) acc.add(g); for (const c of f.calls || []) deep(c, acc, st); };

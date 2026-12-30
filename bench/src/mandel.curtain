@@ -1,0 +1,20 @@
+fn mandel(i: i32, w: i32, h: i32) -> i32 {
+  let cx = f32(i % w) / f32(w) * 3.0 - 2.0
+  let cy = f32(i / w) / f32(h) * 2.0 - 1.0
+  var x = 0.0
+  var y = 0.0
+  for k in 0..500 {
+    if x * x + y * y > 4.0 { return k }
+    let nx = x * x - y * y + cx
+    y = 2.0 * x * y + cy
+    x = nx
+  }
+  500
+}
+fn main() {
+  let t = now()
+  let img = par_map(1600 * 1200, |i| mandel(i, 1600, 1200))
+  var s: i64 = 0
+  for v in img { s += i64(v) }
+  print(s, (now() - t) * f64(1000.0))
+}

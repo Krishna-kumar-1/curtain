@@ -1,0 +1,4 @@
+fn fib(n: i32) -> i32 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+fn main() { let t = now()
+  let r = fib(40)
+  print(r, (now() - t) * f64(1000.0)) }

@@ -1,0 +1,19 @@
+// Your first film. Change a number and watch the picture change.
+use film
+
+film "Bouncing ball" { size: 1280x720, fps: 30, length: 6s }
+
+fn camera(t: f32) -> Camera = orbit(at: vec3(0, 1, 0), radius: 6.5, angle: t * 20deg, height: 1.6)
+
+fn world(p: vec3, t: f32) -> Surf {
+  let beat = abs(sin(t * 3.0))
+  let squash = 1.0 - 0.25 * exp(-beat * 9.0)
+  let at = p - vec3(0, 0.6 * squash + beat * 1.5, 0)
+  let ball = ellipsoid(at, vec3(0.6 / sqrt(squash), 0.6 * squash, 0.6 / sqrt(squash)))
+  let posts = cylinder(ring(p, 8.0) - vec3(2.0, 0.35, 0), 0.16, 0.35, 0.04)
+  ground(p).paint(rgb(0xe8dcc8), rough: 0.5)
+    | ball.paint(rgb(0xe2334c), rough: 0.2, coat: 1.0)
+    | posts.paint(rgb(0xd9a441), metal: 1.0, rough: 0.25)
+}
+
+fn sound(t: f32) -> f32 = pluck(fract(t / 1.0472) * 1.0472, 0.0, note(60.0 + 5.0 * floor(mod(t / 1.0472, 3.0)))) * 0.4

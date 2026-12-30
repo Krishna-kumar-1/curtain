@@ -1,0 +1,59 @@
+struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, m: f64 }
+fn energy(b: [Body]) -> f64 {
+  var e: f64 = 0.0
+  for i in 0..b.len() {
+    e += 0.5 * b[i].m * (b[i].vx * b[i].vx + b[i].vy * b[i].vy + b[i].vz * b[i].vz)
+    for j in i + 1..b.len() {
+      let dx = b[i].x - b[j].x
+      let dy = b[i].y - b[j].y
+      let dz = b[i].z - b[j].z
+      e -= b[i].m * b[j].m / sqrt(dx * dx + dy * dy + dz * dz)
+    }
+  }
+  e
+}
+fn advance(mut b: [Body], dt: f64) {
+  let n = b.len()
+  for i in 0..n {
+    for j in i + 1..n {
+      let dx = b[i].x - b[j].x
+      let dy = b[i].y - b[j].y
+      let dz = b[i].z - b[j].z
+      let d2 = dx * dx + dy * dy + dz * dz
+      let mag = dt / (d2 * sqrt(d2))
+      let mi = b[i].m
+      let mj = b[j].m
+      b[i].vx -= dx * mj * mag
+      b[i].vy -= dy * mj * mag
+      b[i].vz -= dz * mj * mag
+      b[j].vx += dx * mi * mag
+      b[j].vy += dy * mi * mag
+      b[j].vz += dz * mi * mag
+    }
+  }
+  for i in 0..n { b[i].x += dt * b[i].vx
+    b[i].y += dt * b[i].vy
+    b[i].z += dt * b[i].vz }
+}
+fn main() {
+  let t = now()
+  let sm: f64 = 39.47841760435743
+  let dp: f64 = 365.24
+  var b = [
+    Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, sm),
+    Body(4.84143144246472090, -1.16032004402742839, -0.103622044471123109, 0.00166007664274403694 * dp, 0.00769901118419740425 * dp, -0.0000690460016972063023 * dp, 0.000954791938424326609 * sm),
+    Body(8.34336671824457987, 4.12479856412430479, -0.403523417114321381, -0.00276742510726411831 * dp, 0.00499852801234917238 * dp, 0.0000230417297573763929 * dp, 0.000285885980666130812 * sm),
+    Body(12.8943695621391310, -15.1111514016986312, -0.223307578892655734, 0.00296460137564761618 * dp, 0.00237847173959480950 * dp, -0.0000296589568540237556 * dp, 0.0000436624404335156298 * sm),
+    Body(15.3796971148509165, -25.9193146099879641, 0.179258772950371181, 0.00268067772490389322 * dp, 0.00162824170038242295 * dp, -0.0000951592254519715870 * dp, 0.0000515138902046611451 * sm)]
+  var px: f64 = 0.0
+  var py: f64 = 0.0
+  var pz: f64 = 0.0
+  for q in b { px += q.vx * q.m
+    py += q.vy * q.m
+    pz += q.vz * q.m }
+  b[0].vx = -px / sm
+  b[0].vy = -py / sm
+  b[0].vz = -pz / sm
+  for _ in 0..2_000_000 { advance(mut b, 0.01) }
+  print("{energy(b):.9}", (now() - t) * f64(1000.0))
+}

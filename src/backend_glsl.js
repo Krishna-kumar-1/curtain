@@ -47,15 +47,15 @@ export function emitGLSL(prog, entry, constVal) {
   };
   const visit = (f, tok) => {
     if (done.has(f)) return; if (busy.has(f)) bad(`\`${f.name}\` calls itself, which GPUs can't do`, tok, 'use a loop instead'); busy.add(f); const o = []; const at = f.decl?.at || tok;
-    const st = (b, ind) => { const p = '  '.repeat(ind); for (const s of b) switch (s.op) {
+    const st = (b, ind) => { const p = '  '.repeat(ind); for (const s of b) { const at = s.tok || f.decl?.at || tok; switch (s.op) {
       case 'let': o.push(`${p}${lname(s.l)} = ${ex(s.e, at)};`); break; case 'set': o.push(`${p}${ex(s.p, at)} = ${ex(s.e, at)};`); break; case 'ex': o.push(`${p}${ex(s.e, at)};`); break;
       case 'if': o.push(`${p}if (${ex(s.c, at)}) {`); st(s.a, ind + 1); if (s.b?.length) { o.push(`${p}} else {`); st(s.b, ind + 1); } o.push(`${p}}`); break;
       case 'loop': o.push(`${p}for (;;) {`); st(s.body, ind + 1); o.push(`${p}}`); break;
       case 'for': o.push(`${p}for (int k_${s.l.id} = ${ex(s.a, at)}; k_${s.l.id} ${s.incl ? '<=' : '<'} ${ex(s.b, at)}; k_${s.l.id}++) {`, `${p}  ${lname(s.l)} = ${s.l.t === T.i32 ? '' : ty(s.l.t, at)}(k_${s.l.id});`); st(s.body, ind + 1); o.push(`${p}}`); break;
       case 'blk': st(s.body, ind); break; case 'br': o.push(`${p}break;`); break; case 'cont': o.push(`${p}continue;`); break; case 'ret': o.push(s.e ? `${p}return ${ex(s.e, at)};` : `${p}return;`); break;
       default: bad('the GPU can\'t use lists or text', at);
-    } };
-    const ps = new Set(f.params); const ls = f.locals.filter((l) => !ps.has(l) && l.t !== T.void && l.t !== T.never).map((l) => `  ${ty(l.t, at)} ${lname(l)};`); st(f.body, 1);
+    } } };
+    const ps = new Set(f.params); st(f.body, 1); const ls = f.locals.filter((l) => !ps.has(l) && l.t !== T.void && l.t !== T.never).map((l) => `  ${ty(l.t, at)} ${lname(l)};`);
     const sig = `${ty(f.ret, at)} ${fname(f)}(${f.params.map((p) => `${p.mode === 'mut' ? 'inout ' : ''}${ty(p.t, p.at || at)} ${lname(p)}`).join(', ')})`;
     const last = f.body[f.body.length - 1]; out.push(`${sig} {\n${[...ls, ...o].join('\n')}${f.ret !== T.void && last?.op !== 'ret' ? `\n  return ${zero(f.ret)};` : ''}\n}`); busy.delete(f); done.add(f);
   };

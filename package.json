@@ -1,0 +1,13 @@
+{
+  "name": "curtain-lang",
+  "version": "0.1.0",
+  "description": "Curtain: one small compiled language for programs, apps and 3D films",
+  "type": "module",
+  "bin": { "curtain": "bin/curtain.js" },
+  "main": "src/index.js",
+  "engines": { "node": ">=18" },
+  "files": ["bin", "src", "std", "web", "examples", "docs", "editors"],
+  "scripts": { "test": "node bin/curtain.js test tests --all && node tests/errors.mjs && node tests/docs.mjs && node tests/native.mjs" },
+  "license": "MIT",
+  "keywords": ["programming-language", "compiler", "3d", "webassembly", "simd", "glsl"]
+}

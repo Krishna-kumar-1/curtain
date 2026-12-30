@@ -30,14 +30,14 @@ export class Ctx {
     this.f.locals.push(l); if (l.owned) scope.owned.push(l); return l;
   }
   loc(l) { l.uses++; return { op: 'loc', l, t: l.t, place: true, root: l, fx: 0, stable: !l.mut }; }
-  emit(s) { if (!this.dead) this.blk.push(s); }
+  emit(s) { if (!this.dead) { s.tok ||= this.at; this.blk.push(s); } }
   let_(l, e) { this.emit({ op: 'let', l, e }); }
   dropScope(s) { for (let i = s.owned.length - 1; i >= 0; i--) this.emit({ op: 'drop', l: s.owned[i] }); }
   pop() { const s = this.scopes.pop(); this.dropScope(s); this.lint(s); return s; }
   lint(s) {
     for (const [n, b] of s.names) if (b.k === 'loc' && b.l.at && !n.startsWith('_') && !this.f.lams?.length) {
-      if (!b.l.uses) this.ck.warn('W001', `\`${n}\` is never used`, b.l.at, { hint: `remove it, or call it \`_${n}\` if that is on purpose` });
-      else if (b.l.mut && !b.l.writes && b.l.isVar) this.ck.warn('W002', `\`${n}\` never changes`, b.l.at, { hint: 'use `let` instead of `var`' });
+      if (!b.l.uses && !(b.l.param && this.f.decl?.hook)) this.ck.warn('W001', `\`${n}\` is never used`, b.l.at, { hint: `remove it, or call it \`_${n}\` if that is on purpose` });
+      else if (b.l.uses && b.l.mut && !b.l.writes && b.l.isVar) this.ck.warn('W002', `\`${n}\` never changes`, b.l.at, { hint: 'use `let` instead of `var`' });
     }
   }
   spill(e, name = 't') {
@@ -163,7 +163,7 @@ export class Ctx {
     for (let i = 0; i < n; i++) {
       const s = b.stmts[i];
       if (this.dead) { this.ck.warn('W003', 'this can never run', s.tok); break; }
-      if (i === n - 1 && want && s.k === 'expr') return this.ex(s.e, exp);
+      if (i === n - 1 && want && s.k === 'expr') { this.at = s.tok; return this.ex(s.e, exp); }
       try { this.stmt(s); } catch (e) {
         if (!(e instanceof Diag)) throw e; this.ck.report(e); this.f.bad = true; this.poison = true;
         if (s.k === 'let') this.bind(s.name, { k: 'loc', l: this.local(s.name, T.err, { mut: true }) });
@@ -185,7 +185,7 @@ export class Ctx {
     const live = rs.filter((r) => !r.dead);
     let t = null, dest = null, res = null;
     if (want) {
-      if (!total) throw this.err('E044', 'an `if` used as a value needs an `else`', tok);
+      if (!total) throw this.err('E044', 'this `if` has no `else`, so there would be no value when it is false', tok, { hint: 'add `else { ... }`, or put a value after the `if`' });
       const vs = live.filter((r) => r.v); const miss = live.find((r) => !r.v);
       if (vs.length) {
         if (miss) throw this.err('E044', 'this branch gives no value, but another one does', miss.tok);
@@ -268,7 +268,7 @@ export class Ctx {
   // ---- statements ----
   stmt(s) {
     if (s.k === 'bad') { this.poison = true; if (s.name) this.bind(s.name, { k: 'loc', l: this.local(s.name, T.err, { mut: true }) }); return; }
-    if (s.k === 'let') return this.letStmt(s);
+    this.at = s.tok; if (s.k === 'let') return this.letStmt(s);
     this.push();
     switch (s.k) {
       case 'expr': {

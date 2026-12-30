@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Curtain playground</title>
+<meta name="claude:search" content="Playground for Curtain, a small compiled programming language. Write code on the left and see it run on the right: 3D films drawn on the graphics card, small apps, and plain programs. It marks mistakes with suggested fixes, shows what a change affects, and has ready examples. Dark red theatre look.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Limelight&family=Figtree:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#170a0d);--ink:light-dark(#22090f,#f7e9ea);--soft:light-dark(#6d4a50,#c6a5aa);--line:light-dark(#ead9db,#3f2027);--panel:light-dark(#fbf3f4,#210f13);--red:#8c1024;--gold:#f0b429;--bad:light-dark(#b3131f,#ff8a8f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+button,select,input,textarea{font:inherit;color:inherit}
+:focus-visible{outline:3px solid #2f7bff;outline-offset:2px}
+.wrap{max-width:1360px;margin:0 auto;padding-inline:20px}
+.btn{min-height:44px;padding:0 18px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);cursor:pointer;font-weight:600}
+.btn:hover{border-color:var(--red)}
+.btn.go{background:var(--gold);border-color:var(--gold);color:#2a0a10}
+.btn[hidden],[hidden]{display:none!important}
+pre,.scroll{overflow-x:auto}code,pre{font-family:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{background:var(--red);background-image:repeating-linear-gradient(90deg,#0003 0 6px,transparent 14px 30px,#fff1 36px,transparent 44px 58px,#0003 64px);color:#fff;border-bottom:5px solid var(--gold)}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding-block:14px}
+.top h1{font:400 34px/1 Limelight,serif;margin:0}
+.top p{margin:0;flex:1 1 260px;color:#ffe3e5}
+.top claude-people,.top claude-comment,.top claude-share{--claude-color:#fff;--claude-background:transparent}
+</style>
+<header class="top"><div class="wrap"><h1>Curtain</h1><p>One small language for programs, apps and 3D films.</p><claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share></div></header>
+
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-block:14px}
+.bar select{min-height:44px;padding:0 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);font-weight:600;max-width:100%}
+.bar .state{color:var(--soft);margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.desk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start;padding-bottom:28px}
+.code{border:1.5px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel)}
+.ed{position:relative;height:clamp(340px,62vh,700px);overflow:auto;font:14px/21px "JetBrains Mono",ui-monospace,monospace;display:grid;grid-template-columns:auto minmax(0,1fr);overscroll-behavior:contain}
+.gut{padding:12px 10px 40px 12px;text-align:right;color:var(--soft);opacity:.75;user-select:none;white-space:pre;background:var(--panel);position:sticky;left:0;z-index:2}
+.gut b{color:var(--bad);font-weight:600}
+.lay{position:relative;min-height:100%;width:max-content;min-width:100%}
+.lay pre,.lay textarea{margin:0;padding:12px 24px 40px 6px;font:inherit;white-space:pre;border:0;tab-size:2;letter-spacing:0}
+.lay pre{pointer-events:none;min-height:100%}
+.lay textarea{position:absolute;inset:0;width:100%;height:100%;resize:none;background:none;color:transparent;caret-color:var(--ink);overflow:hidden;outline:none}
+.lay textarea::selection{background:#e2334c55}
+.t-kw{color:light-dark(#a30f2d,#ff7d92);font-weight:600}.t-str{color:light-dark(#8a5200,#f5c265)}.t-num{color:light-dark(#0b5fb0,#7dbdff)}.t-ty{color:light-dark(#0a6b63,#62d3c6)}.t-com{color:var(--soft);font-style:italic}.t-fn{color:light-dark(#5b2aa8,#c5a5ff)}
+.err{text-decoration:underline wavy var(--bad);text-decoration-skip-ink:none;text-underline-offset:4px}
+.info{border-top:1.5px solid var(--line);padding:12px 16px;display:grid;gap:10px;font-size:15px;max-height:270px;overflow:auto}
+.info .e{display:grid;gap:4px}.info .e b{color:var(--bad)}.info .e button{justify-self:start}
+.info .lk{border:0;background:none;padding:0;text-align:start;cursor:pointer;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+.stage{border-radius:14px;overflow:hidden;background:var(--panel);border:1.5px solid var(--line);min-height:240px}
+.stage .out{margin:0;padding:18px;font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:clamp(340px,62vh,700px);overflow:auto}
+.stage .out .p{color:var(--bad);font-weight:600}
+.under{color:var(--soft);font-size:15px;padding:10px 4px;margin:0}
+.ask{border:1.5px solid var(--line);border-radius:14px;padding:16px;margin-bottom:18px;display:grid;gap:10px}
+.ask form{display:flex;gap:10px;flex-wrap:wrap}.ask input{flex:1 1 260px;min-height:44px;padding:0 14px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg)}
+.ask p{margin:0;color:var(--soft);font-size:15px}
+@media(max-width:900px){.desk{grid-template-columns:minmax(0,1fr)}.right{order:-1}.ed{height:56vh}.ed,.lay textarea{font-size:16px;line-height:24px}}
+</style>
+<main>
+<div class="wrap">
+  <div class="bar">
+    <label for="pick" hidden>Example</label>
+    <select id="pick" aria-label="Example"></select>
+    <button class="btn go" id="run">Run</button>
+    <button class="btn" id="stop" hidden>Stop</button>
+    <button class="btn" id="test" hidden>Run tests</button>
+    <button class="btn" id="save" hidden>Save as app</button>
+    <span class="state" id="state" role="status"></span>
+  </div>
+  <div class="desk">
+    <section class="code" aria-label="Code">
+      <div class="ed" id="ed"><div class="gut" id="gut" aria-hidden="true"></div><div class="lay"><pre id="hl" aria-hidden="true"></pre><textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Curtain code"></textarea></div></div>
+      <div class="info" id="info"></div>
+    </section>
+    <section class="right" aria-label="Result">
+      <div class="ask" id="ask" hidden><form id="askf"><input id="want" placeholder="a red lighthouse at night with a turning light" aria-label="What to make"><button class="btn" id="askb">Write it with Claude</button></form><p id="askn">Claude reads the one-page guide and writes the code. If the compiler finds a mistake, Claude gets the error and fixes it. This uses your own Claude account.</p></div>
+      <div class="stage" id="stage"></div>
+      <p class="under" id="under"></p>
+    </section>
+  </div>
+</div>
+
+<style>
+.speed{background:var(--red);color:#fff;padding-block:44px}
+.speed h2,.use h2{font:400 clamp(28px,4vw,40px)/1.1 Limelight,serif;margin:0 0 8px}
+.speed>.wrap>p{max-width:64ch;margin:0 0 26px;color:#ffe3e5}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:30px 40px}
+.grid h3{font-size:18px;margin:0 0 10px}
+.r{display:grid;grid-template-columns:96px minmax(0,1fr) 74px;gap:10px;align-items:center;font-size:15px;margin-block:5px}
+.r i{display:block;height:18px;border-radius:3px;background:#ffffff59;min-width:3px}.r.me{font-weight:700}.r.me i{background:var(--gold)}.r span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.speed small{display:block;margin-top:22px;color:#ffe3e5;font-size:14px;max-width:80ch}
+.use{padding-block:44px}
+.use .grid{margin-top:20px}.use p{margin:0 0 10px;max-width:60ch}.use pre{background:var(--panel);border:1.5px solid var(--line);border-radius:10px;padding:14px;font-size:14px;margin:0}
+</style>
+<section class="speed" id="speed" hidden><div class="wrap"><h2>How fast it is</h2><p>The same work written plainly in each language, timed on the same two-core machine. Shorter is faster.</p><div class="grid" id="bench"></div><small id="benchn"></small></div></section>
+<section class="use"><div class="wrap"><h2>On your own computer</h2><p>The compiler is a folder with no dependencies. It needs Node 18 or newer; native programs also need Clang, GCC or Zig, and MP4 files need ffmpeg.</p>
+<div class="grid"><div><h3>Run and build</h3><pre>curtain run hello.curtain
+curtain build hello.curtain
+curtain build app.curtain --target web
+curtain build tool.curtain --target windows</pre></div><div><h3>Make a film</h3><pre>curtain film night.curtain
+curtain film night.curtain --look film
+curtain film night.curtain --size 1080x1920</pre></div><div><h3>Change things safely</h3><pre>curtain check shop.curtain
+curtain impact shop.curtain TAX
+curtain test
+curtain rename shop.curtain cost price</pre></div></div>
+<p style="margin-top:24px">Curtain is version 0.1. It is young: expect missing features, and don't use it yet for anything that has to be secure or can't fail.</p></div></section>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>

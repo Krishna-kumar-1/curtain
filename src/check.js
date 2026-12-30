@@ -46,6 +46,8 @@ export class Checker {
         const l = this.fns.get(d.name) || []; const key = (x) => x.params.map((p) => typeText(p.type)).join();
         const same = l.find((o) => key(o) === key(d));
         if (same && !same.std && !d.std) throw new Diag('E021', `\`${d.name}\` with these parameters is already declared`, d.at, { note: `the first one is on line ${lineOf(same.src, same.at.pos)}`, hint: 'functions may share a name only when their parameter types differ' });
+        // Functions that films and apps call have a fixed shape, so unused parameters are fine there.
+        d.hook = !!(same?.std && !d.std) || ['camera', 'world', 'app'].includes(d.name);
         const names = new Set(); for (const p of d.params) { if (names.has(p.name)) throw new Diag('E021', `parameter \`${p.name}\` appears twice`, p.at); names.add(p.name); }
         this.fns.set(d.name, same ? l.map((o) => (o === same && same.std ? d : o)) : d.std ? [...l, d] : [d, ...l]); break;
       }
@@ -185,11 +187,11 @@ export class Checker {
   // ---- whole program ----
   // roots: 'main' | 'tests' | 'check' | function names. Every function is checked in 'check' mode, used or not.
   run(mode) {
-    const roots = [];
+    const roots = [], every = [];
     const attempt = (fn) => { try { return fn(); } catch (e) { this.report(e); return null; } };
     if (mode.all) for (const d of this.decls) {
       if (d.std) continue;
-      if (d.k === 'fn' && !d.tps.length && !d.params.some((p) => p.type.k === 'fnt')) attempt(() => this.instantiate(d, new Map(), [], false));
+      if (d.k === 'fn' && !d.tps.length && !d.params.some((p) => p.type.k === 'fnt')) { const f = attempt(() => this.instantiate(d, new Map(), [], false)); if (f) every.push(f); }
       else if (d.k === 'const') attempt(() => this.constInfo(d));
       else if ((d.k === 'struct' || d.k === 'enum') && !d.tps.length) attempt(() => this.inst(d, []));
       this.safeDrain();
@@ -205,7 +207,7 @@ export class Checker {
       const c = new Ctx(this, f); attempt(() => c.body(d.body)); this.safeDrain(); roots.push(f); tests.push(f);
     }
     if (this.errors.length) return null;
-    return finish(this, roots, tests);
+    return finish(this, roots, tests, every);
   }
   safeDrain() { while (this.queue.length) { const q = this.queue.shift(); try { q(); } catch (e) { this.report(e); } } }
 }
