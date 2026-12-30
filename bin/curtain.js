@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import * as C from '../src/index.js';
 import { EXPLAIN } from '../src/explain.js';
+import { nodeAssets } from '../src/assets/node.js';
 const { BRAND } = C;
 const isSrc = (f) => f.endsWith(BRAND.ext) || f.endsWith(BRAND.oldExt); // the long ending from the first version still works
 const bare = (f) => path.basename(f).replace(/\.(ctn|curtain)$/, '');
@@ -63,6 +64,7 @@ export const load = (p, from) => {
     ? { file: `std/${p}.ctn`, src: fs.readFileSync(f, 'utf8'), std: true }
     : null;
 };
+load.asset = nodeAssets();
 function source(f) {
   if (!f) die('which file?', `${BRAND.cmd} ${cmd} main${X}`);
   if (!fs.existsSync(f) && fs.existsSync(f + X)) f += X;
@@ -209,7 +211,15 @@ function native(prog, o = {}) {
         ? 'pip install ziglang'
         : 'install clang or gcc, or run `pip install ziglang`. `ctn file.ctn` works without one',
     );
-  const src = C.emitC(prog, { release: o.release, runtime: runtime() });
+  const src = C.emitC(prog, {
+    release: o.release,
+    runtime: runtime(),
+    saveBlob: (b) => {
+      const f = path.join(cache(), crypto.createHash('sha1').update(b).digest('hex').slice(0, 16) + '.bin');
+      if (!fs.existsSync(f)) fs.writeFileSync(f, b);
+      return f.replace(/\\/g, '/');
+    },
+  });
   if (opt.verbose && prog.notes)
     console.error([...new Set(prog.notes)].map((n) => 'note: par_map ' + n).join('\n'));
   const flags = [
@@ -552,7 +562,9 @@ const cmds = {
       i.exports.init();
       i.exports.root0();
     }
-    let [, W, H, fps, len, spp] = info.trim().split(' ').map(Number);
+    const film = JSON.parse(info);
+    let { w: W, h: H } = film.size,
+      { fps, length: len, samples: spp } = film;
     if (opt.size) {
       const m = /^(\d+)x(\d+)$/.exec(opt.size) || die('--size looks like 1920x1080');
       W = +m[1];
@@ -574,7 +586,7 @@ const cmds = {
     const base = bare(f);
     if (opt.still !== undefined) {
       const k = Math.round(parseFloat(opt.still) * fps);
-      const p = spawnSync(bin, [W, H, fps, n, mode, k, k + 1].map(String), { maxBuffer: frame + 1024 });
+      const p = spawnSync(bin, [W, H, fps, n, mode, k].map(String), { maxBuffer: frame + 1024 });
       if (p.status) {
         process.stderr.write(p.stderr);
         process.exit(1);
@@ -650,7 +662,11 @@ const cmds = {
       dir = o.replace(/\.\w+$/, '') + '_frames';
       fs.mkdirSync(dir, { recursive: true });
     }
-    const p = spawn(bin, [W, H, fps, n, mode, a, b].map(String), { stdio: ['ignore', 'pipe', 'inherit'] });
+    const p = spawn(
+      bin,
+      [W, H, fps, n, mode, ...Array.from({ length: b - a }, (_, i) => a + i)].map(String),
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
     let got = 0,
       held = [],
       size = 0;

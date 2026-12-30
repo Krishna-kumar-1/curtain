@@ -241,6 +241,17 @@ export function emitWasm(prog, opt = {}) {
   const strAt = new Map();
   let dataEnd = DATA;
   const enc = new TextEncoder();
+  // Ready-made lists (letters, photos, models) sit in the file as they are.
+  const blobAt = new Map();
+  const constBlob = (d) => {
+    if (!blobAt.has(d)) {
+      dataEnd = (dataEnd + 15) & ~15;
+      blobAt.set(d, dataEnd);
+      data.push([dataEnd, new Uint8Array(d.buffer, d.byteOffset, d.byteLength)]);
+      dataEnd += d.byteLength;
+    }
+    return blobAt.get(d);
+  };
   const constStr = (s) => {
     if (strAt.has(s)) return strAt.get(s);
     const b = enc.encode(s);
@@ -938,6 +949,9 @@ export function emitWasm(prog, opt = {}) {
           a.i32(p).i32(n).i32(0);
           return;
         }
+        case 'blob':
+          a.i32(constBlob(e.data)).i32(e.data.length).i32(0);
+          return;
         case 'loc':
         case 'glob':
         case 'fld':
@@ -1803,17 +1817,24 @@ export function emitWasm(prog, opt = {}) {
       for (let i = 0; i < c.length; i++) b.push(c[i]);
     }),
   );
-  if (data.length)
-    sec(
-      11,
-      vec(data, ([at, bytes], b) => {
-        b.push(0, 0x41);
-        sleb(at, b);
-        b.push(0x0b);
-        uleb(bytes.length, b);
-        for (const x of bytes) b.push(x);
-      }),
-    );
+  const parts = [];
+  if (data.length) {
+    const heads = data.map(([at, bytes]) => {
+      const b = [0, 0x41];
+      sleb(at, b);
+      b.push(0x0b);
+      uleb(bytes.length, b);
+      return b;
+    });
+    const count = [];
+    uleb(data.length, count);
+    out.push(11);
+    uleb(count.length + data.reduce((n, [, b], i) => n + heads[i].length + b.length, 0), out);
+    out.push(...count);
+    parts.push(Uint8Array.from(out));
+    data.forEach(([, b], i) => parts.push(Uint8Array.from(heads[i]), b));
+    out.length = 0;
+  }
   const names = [];
   nm('name', names);
   const sub = vec([...imports, ...all], (f, b, i) => {
@@ -1824,5 +1845,8 @@ export function emitWasm(prog, opt = {}) {
   uleb(sub.length, names);
   for (const x of sub) names.push(x);
   sec(0, names);
-  return { bytes: new Uint8Array(out), locs };
+  parts.push(Uint8Array.from(out));
+  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (bytes.set(p, at), at + p.length), 0);
+  return { bytes, locs };
 }

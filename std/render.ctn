@@ -1,0 +1,729 @@
+// render: how `film` turns a world into pictures. Nothing here is meant to be called by hand.
+//
+// Two looks share everything above the line "the film look":
+//   fast   one ray per point, soft shadows, one mirror bounce; plays live
+//   film   follows light as it bounces, then cleans the picture up
+
+const FAR = 80.0
+
+// ---- finding surfaces ----
+// Walk along a ray. `side` is -1 while inside glass.
+fn __march(o: vec3, d: vec3, t: f32, start: f32, side: f32 = 1) -> f32 {
+  var s = start
+  var was = 0.0
+  for _ in 0..150 {
+    let h = world(o + d * s, t).d * side
+    let near = 0.0004 * s + 0.0001
+    if h < near && h < was { return s }
+    was = h
+    s += max(h, near)
+    if s > FAR { return -1.0 }
+  }
+  if s < FAR * 0.5 { s } else { -1.0 }
+}
+fn __normal(p: vec3, t: f32, e: f32) -> vec3 {
+  let a = vec3(1, -1, -1)
+  let b = vec3(-1, -1, 1)
+  let c = vec3(-1, 1, -1)
+  let d = vec3(1, 1, 1)
+  normalize(a * world(p + a * e, t).d + b * world(p + b * e, t).d + c * world(p + c * e, t).d + d * world(p + d * e, t).d)
+}
+// At the very edge of a round shape the measured normal can point away from us; turn it back.
+fn __toward(n: vec3, d: vec3) -> vec3 { let k = dot(n, d)
+  if k < -0.02 { n } else { normalize(n - d * (k + 0.03)) } }
+fn __lamp(l: Lamps, i: i32) -> Lamp = if i == 0 { l.a } else { if i == 1 { l.b } else { if i == 2 { l.c } else { l.d } } }
+fn __is_on(l: Lamp) -> bool = max_of(l.color) > 0.0
+fn __fresnel(f0: vec3, c: f32) -> vec3 { let k = 1.0 - clamp(c, 0.0, 1.0)
+  f0 + (1.0 - f0) * (k * k * k * k * k) }
+fn __bright(c: vec3) -> f32 = dot(c, vec3(0.3, 0.6, 0.1))
+fn __side_of(n: vec3) -> vec3 = normalize(cross(if abs(n.y) < 0.99 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }, n))
+fn __around(n: vec3, a: f32, z: f32) -> vec3 {
+  let r = sqrt(max(0.0, 1.0 - z * z))
+  let u = __side_of(n)
+  u * (r * cos(a)) + cross(n, u) * (r * sin(a)) + n * z
+}
+
+// ---- light meeting a surface ----
+// How much light goes from direction l towards v (already times the angle), and in w how likely `__path` is to pick l.
+fn __bsdf(m: Mat, n: vec3, v: vec3, l: vec3, ps: f32, pc: f32) -> vec4 {
+  let nl = dot(n, l)
+  if nl <= 0.0 { return vec4(0) }
+  let nv = max(dot(n, v), 0.001)
+  let h = normalize(l + v)
+  let nh = clamp(dot(n, h), 0.0, 1.0)
+  let vh = clamp(dot(v, h), 0.0, 1.0)
+  let a = max(m.rough * m.rough, 0.0016)
+  let a2 = a * a
+  let k = nh * nh * (a2 - 1.0) + 1.0
+  let spots = a2 / (3.14159265 * k * k)
+  let sv = sqrt(nv * nv * (1.0 - a2) + a2)
+  let sl = sqrt(nl * nl * (1.0 - a2) + a2)
+  let f = __fresnel(mix(vec3(0.04), m.color, m.metal), vh)
+  var c = f * (spots * 0.5 / (nl * sv + nv * sl)) + m.color * ((1.0 - m.metal) * (1.0 - max_of(f)) * 0.318309886)
+  if m.fuzz > 0.0 {
+    let s2 = 1.0 - nh * nh
+    c += (m.color * 0.6 + 0.4 * sqrt(m.color)) * (m.fuzz * 0.6366 * s2 / (4.0 * (nl + nv - nl * nv) + 0.01))
+  }
+  var pdf = ps * spots / (2.0 * (nv + sv)) + (1.0 - ps) * nl * 0.318309886
+  if m.coat > 0.0 {
+    let b2 = 0.00012
+    let kc = nh * nh * (b2 - 1.0) + 1.0
+    let dc = b2 / (3.14159265 * kc * kc)
+    let cv = sqrt(nv * nv * (1.0 - b2) + b2)
+    let cl = sqrt(nl * nl * (1.0 - b2) + b2)
+    let fc = __fresnel(vec3(0.04), vh).x * m.coat
+    c = c * (1.0 - fc) + fc * dc * 0.5 / (nl * cv + nv * cl)
+    pdf = pdf * (1.0 - pc) + pc * dc / (2.0 * (nv + cv))
+  }
+  vec4(c * nl, pdf)
+}
+
+// ---- smoke and fog ----
+fn __mist_along(p: vec3, d: vec3, t: f32) -> f32 {
+  let sum = mist(p + d * 0.1, t).thick * 0.2 + mist(p + d * 0.35, t).thick * 0.35 + mist(p + d * 0.9, t).thick * 0.8 + mist(p + d * 2.0, t).thick * 1.4
+  exp(-min(sum, 20.0))
+}
+// Colour gathered along a ray, and in w how much of what is behind still gets through.
+fn __mist(o: vec3, d: vec3, s: f32, t: f32, steps: i32, jitter: f32) -> vec4 {
+  let end = if s < 0.0 { 45.0 } else { min(s, 45.0) }
+  let l = sun(t)
+  let ld = normalize(l.dir)
+  let ls = lamps(t)
+  let air = (sky(vec3(0, 1, 0), t) + sky(normalize(vec3(0.7, 0.2, 0.7)), t) + sky(normalize(vec3(-0.7, 0.2, -0.7)), t)) * 0.18
+  let c0 = dot(d, ld)
+  let glow = 0.0796 * (0.35 + 0.65 * 0.75 / pow(1.25 - c0, 1.5) * 1.9)
+  var c = vec3(0)
+  var through = 1.0
+  var last = 0.0
+  for i in 0..steps {
+    let u = (f32(i) + 1.0) / f32(steps)
+    let to = end * u * (0.35 + 0.65 * u)
+    let long = to - last
+    let p = o + d * (last + long * jitter)
+    last = to
+    let m = mist(p, t)
+    if m.thick > 0.0004 {
+      var light = air
+      if max_of(l.color) > 0.0 { light += l.color * (glow * 3.0 * __shadow(p, ld, t, 20.0, 0.04) * __mist_along(p, ld, t)) }
+      for k in 0..4 {
+        let lp = __lamp(ls, k)
+        if __is_on(lp) {
+          let w = lp.at - p
+          let r = length(w)
+          light += lp.color * (0.0796 * 3.0 / max(r * r, lp.size * lp.size) * __shadow(p, w / r, t, r - lp.size, 0.06))
+        }
+      }
+      let left = exp(-m.thick * long)
+      c += (m.color * light + m.glow) * (through * (1.0 - left))
+      through *= left
+      if through < 0.005 { break }
+    }
+  }
+  vec4(c, through)
+}
+
+// ---- the fast look ----
+fn __shadow(p: vec3, d: vec3, t: f32, far: f32, soft: f32) -> f32 {
+  var k = 1.0
+  var s = 0.02
+  for _ in 0..48 {
+    let h = world(p + d * s, t).d
+    if h < 0.0005 { return 0.0 }
+    k = min(k, h / (s * soft))
+    s += clamp(h, 0.02, 0.6)
+    if s > far { break }
+  }
+  let u = clamp(k, 0.0, 1.0)
+  u * u * (3.0 - 2.0 * u)
+}
+fn __open(p: vec3, n: vec3, t: f32) -> f32 {
+  var o = 0.0
+  var w = 1.0
+  for i in 0..4 { let h = 0.03 + 0.14 * f32(i)
+    o += (h - world(p + n * h, t).d) * w
+    w *= 0.7 }
+  clamp(1.0 - 1.5 * o, 0.0, 1.0)
+}
+fn __haze(c: vec3, d: vec3, s: f32, t: f32) -> vec3 {
+  let k = haze(t)
+  if k <= 0.0 { c } else { mix(sky(vec3(d.x, abs(d.y) * 0.3 + 0.02, d.z), t), c, exp(-s * s * k)) }
+}
+// Light from the whole sky on a matt surface, read in six directions.
+fn __sky_on(n: vec3, t: f32) -> vec3 {
+  let u = __side_of(n)
+  let v = cross(n, u)
+  var c = sky(n, t) * 0.25
+  for i in 0..5 { let a = f32(i) * 1.2566371
+    c += sky(normalize(n * 0.62 + (u * cos(a) + v * sin(a)) * 0.78), t) * 0.15 }
+  c
+}
+fn __shade(o: vec3, d: vec3, s: f32, t: f32) -> vec3 {
+  let p = o + d * s
+  let n = __normal(p, t, 0.0005 * s + 0.0003)
+  let m = world(p, t).mat
+  let l = sun(t)
+  let ld = normalize(l.dir)
+  let q = p + n * (0.002 + 0.0006 * s)
+  let soft = m.with(rough: max(m.rough, 0.08), coat: m.coat * 0.5)
+  var c = m.color * m.glow
+  if dot(n, ld) > 0.0 && max_of(l.color) > 0.0 { c += min(__bsdf(soft, n, -d, ld, 0.5, 0.0).xyz, 20.0) * l.color * __shadow(q, ld, t, 20.0, max(l.soft, 0.01) * 2.0) }
+  let ls = lamps(t)
+  for i in 0..4 {
+    let lp = __lamp(ls, i)
+    if __is_on(lp) {
+      let v = lp.at - p
+      let r = length(v)
+      if dot(n, v) > 0.0 { c += min(__bsdf(soft, n, -d, v / r, 0.5, 0.0).xyz, 20.0) * lp.color / max(r * r, 0.01) * __shadow(q, v / r, t, r - lp.size * 1.5, 0.12) }
+    }
+  }
+  c + m.color * ((1.0 - m.metal) * (1.0 - m.clear) * (1.0 + m.fuzz * 0.4) * __open(p, n, t)) * __sky_on(n, t)
+}
+// Look through one piece of glass: in, out, and whatever is behind.
+fn __behind(o: vec3, d: vec3, n: vec3, m: Mat, t: f32) -> vec3 {
+  let a = refract(d, n, 1.0 / m.bend)
+  let q = o - n * 0.004
+  let s = __march(q, a, t, 0.004, -1.0)
+  if s < 0.0 { return sky(a, t) }
+  let p = q + a * s
+  let k = -__normal(p, t, 0.0008)
+  var b = refract(a, k, m.bend)
+  if dot(b, b) < 0.5 { b = reflect(a, k) }
+  let e = p - k * 0.005
+  let s2 = __march(e, b, t, 0.01)
+  let c = if s2 < 0.0 { backdrop(b, t) } else { __shade(e, b, s2, t) }
+  c * exp(log(max(m.color, 0.001)) * s)
+}
+fn log(v: vec3) -> vec3 = vec3(log(v.x), log(v.y), log(v.z))
+fn __quick(o: vec3, d: vec3, t: f32, jitter: f32) -> vec3 {
+  let s = __march(o, d, t, 0.02)
+  var c = vec3(0)
+  if s < 0.0 { c = backdrop(d, t) } else {
+    let p = o + d * s
+    let n = __normal(p, t, 0.0005 * s + 0.0003)
+    let m = world(p, t).mat
+    c = __shade(o, d, s, t)
+    let nv = max(-dot(n, d), 0.0)
+    let gloss = (1.0 - m.rough) * (1.0 - m.rough)
+    let f0 = mix(vec3(0.04), m.color, m.metal)
+    let k = 1.0 - nv
+    let f = f0 + (max(vec3(1.0 - m.rough), f0) - f0) * (k * k * k * k * k)
+    let r = reflect(d, n)
+    let q = p + n * (0.003 + 0.001 * s)
+    if gloss > 0.04 || m.metal > 0.3 || m.coat > 0.1 {
+      let s2 = __march(q, r, t, 0.02)
+      let seen = if s2 < 0.0 { sky(r, t) } else { __shade(q, r, s2, t) }
+      let blur = mix(__sky_on(r, t), seen, mix(gloss, 1.0, 0.35))
+      c += blur * mix(f * mix(gloss, 1.0, m.metal), vec3(1), m.coat * (0.04 + 0.5 * k * k * k * k * k))
+    } else { c += sky(r, t) * f * 0.25 }
+    if m.clear > 0.0 { c += __behind(p, d, n, m, t) * m.clear * (1.0 - f) }
+    c = __haze(c, d, s, t)
+  }
+  if __has("mist") { let g = __mist(o, d, s, t, 36, jitter)
+    c = c * g.w + g.xyz }
+  c
+}
+
+// ---- even random numbers ----
+// Samples spread out evenly instead of clumping, so the picture needs fewer of them (Owen-scrambled Sobol points).
+struct __Dice { seed: u32, n: u32, dim: u32 = 0 }
+fn __flip(v: u32) -> u32 {
+  var x = v
+  x = ((x >> 1) & 0x55555555) | ((x & 0x55555555) << 1)
+  x = ((x >> 2) & 0x33333333) | ((x & 0x33333333) << 2)
+  x = ((x >> 4) & 0x0f0f0f0f) | ((x & 0x0f0f0f0f) << 4)
+  x = ((x >> 8) & 0x00ff00ff) | ((x & 0x00ff00ff) << 8)
+  (x >> 16) | (x << 16)
+}
+fn __stir(v: u32, seed: u32) -> u32 {
+  var x = v + seed
+  x = x ^ (x * 0x6c50b47c)
+  x = x ^ (x * 0xb82f1e52)
+  x = x ^ (x * 0xc7afe638)
+  x ^ (x * 0x8d22f6e6)
+}
+fn __two(mut r: __Dice) -> vec2 {
+  r.dim += 1
+  let s = hash(r.seed + r.dim * 0x9e3779b9)
+  let i = __stir(__flip(r.n), s)
+  var k = __flip(i) & 1023
+  var y: u32 = 0
+  var v: u32 = 0x80000000
+  for _ in 0..10 { if (k & 1) == 1 { y = y ^ v }
+    k = k >> 1
+    v = v ^ (v >> 1) }
+  let a = __flip(__stir(__flip(i), s ^ 0x3c6ef372))
+  let b = __flip(__stir(__flip(y), s ^ 0xdaa66d2b))
+  vec2(f32(a >> 8), f32(b >> 8)) * 5.9604645e-8
+}
+fn __one(mut r: __Dice) -> f32 {
+  r.dim += 1
+  let s = hash(r.seed + r.dim * 0x9e3779b9)
+  f32(__flip(__stir(__flip(__stir(__flip(r.n), s)), s ^ 0x3c6ef372)) >> 8) * 5.9604645e-8
+}
+
+// ---- the film look ----
+// A tiny mirror facet that is visible from v (spherical caps, Dupuy and Benyoub 2023).
+fn __facet(v: vec3, n: vec3, a: f32, u: vec2) -> vec3 {
+  let x = __side_of(n)
+  let y = cross(n, x)
+  let w = normalize(vec3(a * dot(v, x), a * dot(v, y), max(dot(v, n), 0.0001)))
+  let z = (1.0 - u.y) * (1.0 + w.z) - w.z
+  let s = sqrt(clamp(1.0 - z * z, 0.0, 1.0))
+  let h = vec3(s * cos(TAU * u.x), s * sin(TAU * u.x), z) + w
+  let q = normalize(vec3(a * h.x, a * h.y, max(h.z, 0.000001)))
+  x * q.x + y * q.y + n * q.z
+}
+// How much light arrives along a straight line. Glass in the way tints it instead of blocking it.
+fn __clear_view(p: vec3, d: vec3, t: f32, far: f32) -> vec3 {
+  var o = p
+  var left = far
+  var side = 1.0
+  var c = vec3(1)
+  for _ in 0..6 {
+    let s = __march(o, d, t, 0.01, side)
+    if s < 0.0 || s > left { return c }
+    let q = o + d * s
+    let m = world(q, t).mat
+    if m.clear <= 0.0 { return vec3(0) }
+    c = if side < 0.0 { c * exp(log(max(m.color, 0.001)) * s) } else { c * (0.9 * m.clear) }
+    side = -side
+    left -= s
+    o = q + d * 0.006
+  }
+  vec3(0)
+}
+// What one sample brings back: light, its brightness squared, and what the cleaner needs to know about the surface.
+struct __Dot { c: vec3, m: f32, n: vec3, z: f32, a: vec3 }
+
+fn __path(from: vec3, dir: vec3, t: f32, mut r: __Dice) -> __Dot {
+  var o = from
+  var d = dir
+  var c = vec3(0)
+  var w = vec3(1)
+  var side = 1.0
+  var picked = -1.0 // how likely the last bounce was; -1 on a straight view from the camera
+  var hidden = false // light already counted through glass
+  var first = 0.0
+  var gone = 0.0
+  var known = false
+  var gn = -dir
+  var gz = FAR
+  var ga = vec3(1)
+  let l = sun(t)
+  let ld = normalize(l.dir)
+  let disc = max(0.5 * l.soft * l.soft, 0.00001) // 1 - cos of the sun's radius
+  let shines = max_of(l.color) > 0.0
+  let ls = lamps(t)
+  let even = 0.02 + 0.3 * (__bright(sky(vec3(0, 1, 0), t)) + __bright(sky(vec3(0.8, 0.2, 0.566), t)) + __bright(sky(vec3(-0.566, 0.2, -0.8), t)))
+  for b in 0..9 {
+    let s = __march(o, d, t, if side > 0.0 { 0.012 } else { 0.004 }, side)
+    if __has("mist") { if b == 0 {
+        let g = __mist(o, d, s, t, 14, __one(mut r))
+        c += g.xyz
+        w = w * g.w
+      } }
+    if side > 0.0 && b > 0 && !hidden {
+      for i in 0..4 {
+        let lp = __lamp(ls, i)
+        if __is_on(lp) {
+          let k = o - lp.at
+          let q = dot(k, d)
+          let r2 = lp.size * lp.size
+          let k2 = dot(k, k)
+          let e = q * q - k2 + r2
+          if e > 0.0 { let h = -q - sqrt(e)
+            if h > 0.0 && (s < 0.0 || h < s) {
+              let cone = max(1.0 - sqrt(max(1.0 - r2 / k2, 0.0)), 0.0000001)
+              let pl = 1.0 / (TAU * cone)
+              c += min(w * lp.color / (PI * r2) * (if picked < 0.0 { 1.0 } else { picked / (picked + pl) }), 14.0)
+            } }
+        }
+      }
+    }
+    if s < 0.0 {
+      var light = if b == 0 { backdrop(d, t) } else { sky(d, t) }
+      if b > 0 && shines && !hidden && dot(d, ld) > 1.0 - disc {
+        let pl = 1.0 / (TAU * disc)
+        light += l.color * pl * (if picked < 0.0 { 1.0 } else { picked / (picked + pl) })
+      }
+      let add = w * light
+      c += if picked < 0.0 { add } else { min(add, 12.0) }
+      break
+    }
+    if b == 0 { first = s }
+    gone += s
+    let p = o + d * s
+    let n = __toward(__normal(p, t, 0.0005 * s + 0.0003) * side, d)
+    let m = world(p, t).mat
+    if side < 0.0 { w = w * exp(log(max(m.color, 0.001)) * s) }
+    let lift = 0.0015 + 0.0006 * s
+    c += w * m.color * m.glow
+    let v = -d
+    let nv = max(dot(n, v), 0.001)
+
+    if m.clear > 0.0 && (side < 0.0 || m.clear >= 1.0 || __one(mut r) < m.clear) {
+      let u = __two(mut r)
+      let h = if m.rough > 0.02 { __facet(v, n, m.rough * m.rough, u) } else { n }
+      let eta = if side > 0.0 { 1.0 / m.bend } else { m.bend }
+      let ci = clamp(dot(v, h), 0.0, 1.0)
+      let k = 1.0 - eta * eta * (1.0 - ci * ci)
+      let r0 = (1.0 - m.bend) / (1.0 + m.bend)
+      let cf = 1.0 - (if side > 0.0 { ci } else { sqrt(max(k, 0.0)) })
+      let mirror = if k <= 0.0 { 1.0 } else { r0 * r0 + (1.0 - r0 * r0) * cf * cf * cf * cf * cf }
+      if __one(mut r) < mirror { d = reflect(d, h)
+        o = p + n * lift } else {
+        d = normalize(d * eta + h * (eta * ci - sqrt(k)))
+        o = p - n * lift
+        side = -side
+      }
+      if picked >= 0.0 { hidden = true }
+      continue
+    }
+    if !known && (m.rough > 0.15 || m.metal < 0.5) { known = true
+      gn = n
+      gz = first + (gone - first) * 0.04 // what is seen in mirrors and glass counts as almost as near as the glass
+      ga = ga * max(m.color * (1.0 - m.metal * 0.5), 0.03) }
+    if !known { ga = ga * m.color }
+    let q = p + n * lift
+    let f = max_of(__fresnel(mix(vec3(0.04), m.color, m.metal), nv))
+    let body = max_of(m.color) * (1.0 - m.metal)
+    let ps = clamp(f / (f + body + 0.0001), 0.12, 1.0)
+    let pc = if m.coat > 0.0 { clamp(0.12 + 0.6 * __fresnel(vec3(0.04), nv).x, 0.1, 0.7) } else { 0.0 }
+    if shines {
+      let u = __two(mut r)
+      let sd = __around(ld, u.x * TAU, 1.0 - u.y * disc)
+      let e = __bsdf(m, n, v, sd, ps, pc)
+      if e.w > 0.0 { let pl = 1.0 / (TAU * disc)
+        let add = w * e.xyz * l.color * __clear_view(q, sd, t, FAR) * (pl / (pl + e.w))
+        c += if b == 0 { add } else { min(add, 12.0) } }
+    }
+    for i in 0..4 {
+      let lp = __lamp(ls, i)
+      if __is_on(lp) {
+        let u = __two(mut r)
+        let to = lp.at - p
+        let k2 = dot(to, to)
+        let r2 = lp.size * lp.size
+        if k2 > r2 * 1.02 {
+          let cone = max(1.0 - sqrt(1.0 - r2 / k2), 0.0000001)
+          let z = 1.0 - u.y * cone
+          let sd = __around(to / sqrt(k2), u.x * TAU, z)
+          let e = __bsdf(m, n, v, sd, ps, pc)
+          if e.w > 0.0 {
+            let pl = 1.0 / (TAU * cone)
+            let reach = sqrt(k2) * z - sqrt(max(r2 - k2 * (1.0 - z * z), 0.0))
+            let add = w * e.xyz * lp.color / (PI * r2 * pl) * __clear_view(q, sd, t, reach * 0.998) * (pl / (pl + e.w))
+            c += if b == 0 { add } else { min(add, 12.0) }
+          }
+        }
+      }
+    }
+    // Where did the light we see here come from? Look at a few directions, and go where the surface and
+    // the sky agree that there is light. This is why a small bright window doesn't turn into noise.
+    let u = __two(mut r)
+    let pick = __one(mut r)
+    var choose = __one(mut r)
+    var total = 0.0
+    var score = 0.0
+    var e = vec4(0)
+    let from_ = d
+    for j in 0..5 {
+      let uj = fract(u + f32(j) * vec2(0.7548777, 0.5698403))
+      let pj = fract(pick + f32(j) * 0.6180340)
+      var g = vec3(0)
+      if pj < pc { g = reflect(from_, __facet(v, n, 0.011, uj)) } else {
+        if pj - pc < ps * (1.0 - pc) { g = reflect(from_, __facet(v, n, max(m.rough * m.rough, 0.0016), uj)) } else { g = __around(n, uj.x * TAU, sqrt(1.0 - uj.y)) } }
+      let ej = __bsdf(m, n, v, g, ps, pc)
+      if ej.w > 0.0 {
+        let y = __bright(ej.xyz) * (min(__bright(sky(g, t)), 40.0) + even)
+        let k = y / ej.w
+        if k > 0.0 {
+          total += k
+          let q = k / total
+          if choose < q { choose = choose / q
+            d = g
+            e = ej
+            score = y } else { choose = (choose - q) / (1.0 - q) }
+        }
+      }
+    }
+    if score <= 0.0 { break }
+    w = w * e.xyz * (total * 0.2 / score)
+    picked = e.w
+    hidden = false
+    o = q
+    if b > 1 { let keep = clamp(max_of(w), 0.04, 1.0)
+      if __one(mut r) > keep { break }
+      w = w / keep }
+  }
+  if first > 0.0 { c = __haze(c, dir, first, t) }
+  let y = __bright(c / (ga + 0.01))
+  __Dot(c, y * y, gn, gz, ga)
+}
+
+fn __ray(px: vec2, res: vec2, c: Camera) -> vec3 { let uv = rotate((px * 2.0 - res) / res.y * tan(c.lens * 0.5), c.roll)
+  let f = normalize(c.at - c.from)
+  let r = normalize(cross(f, vec3(0, 1, 0)))
+  let u = cross(r, f)
+  normalize(f + r * uv.x - u * uv.y) }
+// On a web page the viewer can drag to look around: `look` turns the camera about what it looks at.
+fn __turned(c: Camera, look: vec3) -> Camera {
+  if look.x == 0.0 && look.y == 0.0 && look.z == 0.0 { return c }
+  let d = c.from - c.at
+  let r = max(length(d), 0.001)
+  let a = atan2(d.x, d.z) + look.x
+  let b = clamp(asin(clamp(d.y / r, -1.0, 1.0)) + look.y, 0.02, 1.45)
+  c.with(from: c.at + vec3(sin(a) * cos(b), sin(b), cos(a) * cos(b)) * (r * exp(look.z)))
+}
+fn __fast(px: vec2, res: vec2, t: f32, look: vec3 = vec3(0)) -> vec3 { let c = __turned(camera(t), look)
+  __quick(c.from, __ray(px, res, c), t, rand(vec3(px.x, px.y, 0))) }
+fn __film(px: vec2, res: vec2, t: f32, sample: i32, shutter: f32, look: vec3 = vec3(0)) -> __Dot {
+  var r = __Dice(hash(u32(i32(px.x)) + hash(u32(i32(px.y)) + hash(bits(t)))), u32(sample))
+  let u = __two(mut r)
+  let time = t + __one(mut r) * shutter
+  let c = __turned(camera(time), look)
+  let d = __ray(px + (u - 0.5) * 1.3, res, c)
+  if c.blur <= 0.0 { return __path(c.from, d, time, mut r) }
+  // A real lens: only what is at the focus distance is sharp.
+  let f = normalize(c.at - c.from)
+  let dist = if c.focus > 0.0 { c.focus } else { length(c.at - c.from) }
+  let hit = c.from + d * (dist / dot(d, f))
+  let x = normalize(cross(f, vec3(0, 1, 0)))
+  let v = __two(mut r)
+  let k = sqrt(v.y) * c.blur
+  let o = c.from + x * (cos(v.x * TAU) * k) + cross(x, f) * (sin(v.x * TAU) * k)
+  __path(o, normalize(hit - o), time, mut r)
+}
+
+// ---- developing the picture ----
+fn __curve(x: vec3) -> vec3 = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+fn __grade(light: vec3, px: vec2, res: vec2, t: f32) -> vec3 {
+  let q = px / res - 0.5
+  let c = max(light, 0.0) * (FILM.exposure * (1.0 - 0.5 * dot(q, q)))
+  // Half of this keeps the hue of bright colours, the other half lets them bleach the way film does.
+  let top = max(max_of(c), 0.00001)
+  let k = __curve(vec3(top)).x
+  let pale = clamp((top - 0.8) / (top + 3.0), 0.0, 1.0)
+  let a = mix(c / top, vec3(1), pale) * k
+  var out = pow(clamp(mix(__curve(c), a, 0.5), 0.0, 1.0), 0.4545)
+  if __has("overlay") { let at = vec2((px.x * 2.0 - res.x) / res.y, 1.0 - px.y * 2.0 / res.y)
+    out = overlay(out, at, t) }
+  if FILM.grain > 0.0 {
+    let g = rand(vec3(px.x, px.y, floor(t * 24.0))) + rand(vec3(px.x + 57.0, px.y, floor(t * 24.0))) - 1.0
+    out = out + g * FILM.grain * (1.0 - 0.6 * dot(out, vec3(0.333)))
+  }
+  clamp(out, 0.0, 1.0)
+}
+
+// ---- entry points for the graphics card ----
+fn __gpu_fast(px: vec2, res: vec2, t: f32, look: vec3) -> vec3 = __fast(px, res, t, look)
+fn __gpu_film(px: vec2, res: vec2, t: f32, sample: i32, look: vec3) -> __Dot = __film(px, res, t, sample, 0.5 / f32(FILM.fps), look)
+fn __gpu_grade(c: vec3, px: vec2, res: vec2, t: f32) -> vec3 = __grade(c, px, res, t)
+
+// ---- cleaning up ----
+// Average neighbours that belong to the same surface, at growing distances (edge-avoiding wavelets, as in SVGF).
+fn __clean(img: [vec4], kind: [vec4], w: i32, h: i32, gap: i32) -> [vec4] = par_map(w * h, |i| {
+  let x = i % w
+  let y = i / w
+  let me = img[i]
+  let my = kind[i]
+  let right = kind[y * w + min(x + 1, w - 1)].w
+  let left = kind[y * w + max(x - 1, 0)].w
+  let below = kind[min(y + 1, h - 1) * w + x].w
+  let above = kind[max(y - 1, 0) * w + x].w
+  let slope = vec2(min(abs(right - my.w), abs(my.w - left)), min(abs(below - my.w), abs(my.w - above)))
+  let y0 = __bright(me.xyz)
+  let loose = 1.0 / (4.0 * sqrt(max(me.w, 0.0)) + 0.004 + 0.01 * y0)
+  var sum = me * 0.140625
+  sum = vec4(sum.xyz, me.w * 0.140625 * 0.140625)
+  var total = 0.140625
+  for dy in -2..3 { for dx in -2..3 {
+      if dx == 0 && dy == 0 { continue }
+      let qx = x + dx * gap
+      let qy = y + dy * gap
+      if qx < 0 || qy < 0 || qx >= w || qy >= h { continue }
+      let j = qy * w + qx
+      let c = img[j]
+      let k = kind[j]
+      let ax = abs(dx)
+      let ay = abs(dy)
+      let kx = if ax == 0 { 0.375 } else { if ax == 1 { 0.25 } else { 0.0625 } }
+      let ky = if ay == 0 { 0.375 } else { if ay == 1 { 0.25 } else { 0.0625 } }
+      let turn = my.xyz - k.xyz
+      let step = slope.x * f32(ax * gap) + slope.y * f32(ay * gap)
+      let apart = abs(k.w - my.w) / (step * 1.5 + 0.004 * my.w + 0.0005)
+      let bright = abs(__bright(c.xyz) - y0) * loose
+      let k2 = kx * ky * exp(-min(apart + bright + dot(turn, turn) * 24.0, 40.0))
+      sum = sum + vec4(c.xyz * k2, c.w * k2 * k2)
+      total += k2
+    } }
+  vec4(sum.xyz / total, sum.w / (total * total))
+})
+
+// With few samples a point can be wrong and sure of itself. Let it hear how unsure its neighbours are.
+fn __doubt(img: [vec4], kind: [vec4], w: i32, h: i32) -> [vec4] = par_map(w * h, |i| {
+  let x = i % w
+  let y = i / w
+  let my = kind[i]
+  var sum = 0.0
+  var mean = 0.0
+  var square = 0.0
+  var total = 0.0
+  for dy in -2..3 { for dx in -2..3 {
+      let j = clamp(y + dy, 0, h - 1) * w + clamp(x + dx, 0, w - 1)
+      let k = kind[j]
+      if dot(k.xyz, my.xyz) > 0.9 && abs(k.w - my.w) < 0.1 * my.w {
+        let b = __bright(img[j].xyz)
+        sum += img[j].w
+        mean += b
+        square += b * b
+        total += 1.0
+      }
+    } }
+  let n = max(total, 1.0)
+  let a = mean / n
+  vec4(img[i].xyz, max(sum / n, (square / n - a * a) * 0.5))
+})
+// A dot that is brighter or darker than nearly all its neighbours is noise: pull it back among them.
+fn __calm(img: [vec4], w: i32, h: i32) -> [vec4] = par_map(w * h, |i| {
+  let x = i % w
+  let y = i / w
+  var lo = vec3(1e9)
+  var lo2 = vec3(1e9)
+  var hi = vec3(-1e9)
+  var hi2 = vec3(-1e9)
+  for dy in -1..2 { for dx in -1..2 {
+      if dx == 0 && dy == 0 { continue }
+      let c = img[clamp(y + dy, 0, h - 1) * w + clamp(x + dx, 0, w - 1)].xyz
+      lo2 = min(lo2, max(lo, c))
+      lo = min(lo, c)
+      hi2 = max(hi2, min(hi, c))
+      hi = max(hi, c)
+    } }
+  vec4(min(max(img[i].xyz, lo2), hi2), img[i].w)
+})
+fn __pick(img: [vec3], w: i32, h: i32, u: f32, v: f32) -> vec3 {
+  let x = clamp(u * f32(w) - 0.5, 0.0, f32(w) - 1.001)
+  let y = clamp(v * f32(h) - 0.5, 0.0, f32(h) - 1.001)
+  let i = i32(x)
+  let j = i32(y)
+  let a = x - f32(i)
+  let b = y - f32(j)
+  let i2 = min(i + 1, w - 1)
+  let j2 = min(j + 1, h - 1)
+  mix(mix(img[j * w + i], img[j * w + i2], a), mix(img[j2 * w + i], img[j2 * w + i2], a), b)
+}
+fn __smaller(img: [vec3], w: i32, h: i32, sw: i32, sh: i32) -> [vec3] = par_map(sw * sh, |i| {
+  let u = (f32(i % sw) + 0.5) / f32(sw)
+  let v = (f32(i / sw) + 0.5) / f32(sh)
+  let a = 0.5 / f32(w)
+  let b = 0.5 / f32(h)
+  (__pick(img, w, h, u - a, v - b) + __pick(img, w, h, u + a, v - b) + __pick(img, w, h, u - a, v + b) + __pick(img, w, h, u + a, v + b)) * 0.25
+})
+fn __smear(img: [vec3], w: i32, h: i32, dx: i32, dy: i32) -> [vec3] = par_map(w * h, |i| {
+  let x = i % w
+  let y = i / w
+  var c = img[i] * 0.2270270
+  for k in 1..5 {
+    let g = if k == 1 { 0.1945946 } else { if k == 2 { 0.1216216 } else { if k == 3 { 0.0540541 } else { 0.0162162 } } }
+    let a = clamp(y + dy * k, 0, h - 1) * w + clamp(x + dx * k, 0, w - 1)
+    let b = clamp(y - dy * k, 0, h - 1) * w + clamp(x - dx * k, 0, w - 1)
+    c += (img[a] + img[b]) * g
+  }
+  c
+})
+// The soft glow around bright spots, as in a real lens: the picture mixed with blurrier and blurrier copies of itself.
+fn __glare(img: [vec3], w: i32, h: i32, amount: f32) -> [vec3] {
+  var out: [vec3] = fill(w * h, vec3(0))
+  var small = img
+  var sw = w
+  var sh = h
+  for level in 0..6 {
+    let nw = max(sw / 2, 4)
+    let nh = max(sh / 2, 4)
+    small = __smaller(small, sw, sh, nw, nh)
+    sw = nw
+    sh = nh
+    if level == 0 { continue }
+    let soft = __smear(__smear(small, sw, sh, 1, 0), sw, sh, 0, 1)
+    let sum = out
+    let aw = sw
+    let ah = sh
+    out = par_map(w * h, |i| sum[i] + __pick(soft, aw, ah, (f32(i % w) + 0.5) / f32(w), (f32(i / w) + 0.5) / f32(h)) * 0.2)
+    small = soft
+  }
+  let blur = out
+  par_map(w * h, |i| mix(img[i], blur[i], amount))
+}
+
+// ---- pictures and sound for files ----
+fn __picture(size: Size, t: f32, samples: i32, mode: i32, shutter: f32) -> [vec3] {
+  let w = size.w
+  let h = size.h
+  let res = vec2(w, h)
+  if mode == 0 {
+    let side = max(1, i32(sqrt(f32(samples)) + 0.5))
+    return par_map(w * h, |i| {
+      let at = vec2(f32(i % w), f32(i / w))
+      var c = vec3(0)
+      for k in 0..side * side { c += min(__fast(at + (vec2(f32(k % side), f32(k / side)) + 0.5) / f32(side), res, t), 30.0) }
+      c / f32(side * side)
+    })
+  }
+  let dots = par_map(w * h, |i| {
+    let at = vec2(f32(i % w), f32(i / w)) + 0.5
+    var a = __Dot(vec3(0), 0, vec3(0), 0, vec3(0))
+    for k in 0..samples {
+      let d = __film(at, res, t, k, shutter)
+      a = __Dot(a.c + d.c, a.m + d.m, a.n + d.n, a.z + d.z, a.a + d.a)
+    }
+    let k = 1.0 / f32(samples)
+    __Dot(a.c * k, a.m * k, a.n * k, a.z * k, a.a * k)
+  })
+  // Take the surface colour out, so that patterns survive the cleaning, and put it back afterwards.
+  let kind = par_map(w * h, |i| { let d = dots[i]
+    vec4(d.n, d.z) })
+  var img = par_map(w * h, |i| { let d = dots[i]
+    let c = d.c / (d.a + 0.01)
+    let y = __bright(c)
+    vec4(c, max(d.m - y * y, 0.0) / f32(max(samples - 1, 1)) + (if samples < 4 { 0.05 * y * y } else { 0.0 })) })
+  img = __doubt(img, kind, w, h)
+  img = __calm(img, w, h)
+  for gap in [1, 2, 4, 8] { img = __clean(img, kind, w, h, gap) }
+  img = __calm(img, w, h)
+  let clean = img
+  par_map(w * h, |i| clean[i].xyz * (dots[i].a + 0.01))
+}
+fn __frame(size: Size, t: f32, samples: i32, mode: i32, shutter: f32) -> [u8] {
+  let w = size.w
+  let res = vec2(size.w, size.h)
+  var light = __picture(size, t, samples, mode, shutter)
+  if FILM.glare > 0.0 { light = __glare(light, size.w, size.h, clamp(FILM.glare, 0.0, 1.0)) }
+  let raw = light
+  let img = par_map(size.w * size.h, |i| __grade(raw[i], vec2(f32(i % w), f32(i / w)) + 0.5, res, t))
+  var out: [u8] = []
+  out.reserve(img.len() * 3)
+  for i, c in img {
+    let n = f32(hash(i) >> 24) / 256.0
+    out.push(u8(c.x * 255.0 + n))
+    out.push(u8(c.y * 255.0 + n))
+    out.push(u8(c.z * 255.0 + n))
+  }
+  out
+}
+fn __film_info() { print(to_json(FILM)) }
+// args: width height fps samples mode, then the frame numbers to draw
+fn __film_frames() {
+  let a = args().map(|x| parse_int(x) ?? 0)
+  for f in a[5..] { write_out(__frame(Size(a[0], a[1]), f32(f) / f32(a[2]), a[3], a[4], 0.5 / f32(a[2]))) }
+}
+fn __film_sound() {
+  let n = i32(FILM.length * 48000.0)
+  let wave = par_map(n, |i| sound(f32(i) / 48000.0))
+  var out: [u8] = []
+  out.reserve(n * 2)
+  for v in wave { let s = i32(clamp(v, -1.0, 1.0) * 32767.0)
+    out.push(u8(s & 255))
+    out.push(u8((s >> 8) & 255)) }
+  write_out(out)
+}

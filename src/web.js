@@ -66,8 +66,8 @@ function filmInfo(o) {
   });
   i.exports.init();
   i.exports['root' + o.roots.indexOf('__film_info')]();
-  const [, w, h, fps, length, samples, ...t] = s.trim().split(' ');
-  return { w: +w, h: +h, fps: +fps, length: +length, samples: +samples, title: t.join(' ') };
+  const f = JSON.parse(s);
+  return { ...f, w: f.size.w, h: f.size.h };
 }
 
 const b64 = (u) => {
@@ -93,7 +93,10 @@ export function webPage(file, src, load, asset) {
     locs: o.locs,
     roots: o.roots,
     info: o.info,
-    shaders: o.shaders,
+    shaders: o.shaders && {
+      ...o.shaders,
+      words: o.shaders.words && b64(new Uint8Array(o.shaders.words.buffer)),
+    },
     sound: o.sound && { bytes: b64(o.sound.bytes), locs: o.sound.locs },
   });
   return {
@@ -113,6 +116,7 @@ start(document.getElementById('root'), D);
 const START = `const un = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 async function start(root, D) {
   const css = document.createElement('style'); css.textContent = FILM_CSS + APP_CSS; document.head.append(css);
+  if (D.shaders?.words) D.shaders.words = new Uint32Array(un(D.shaders.words).buffer);
   const film = D.shaders && { info: D.info, shaders: D.shaders, sound: D.sound ? () => pcm(D.sound) : null }; const pcm = (s) => { let b; const i = load(new WebAssembly.Module(un(s.bytes)), s.locs, { print() {}, bytes: (x) => { b = x; } }); i.exports.init(); i.exports.root0(); const v = new Int16Array(b.buffer, 0, b.length >> 1); return Float32Array.from(v, (x) => x / 32768); };
   if (D.kind === 'film') { root.className = 'film'; filmView(root, film); return; }
   const mod = await WebAssembly.compile(un(D.bytes));

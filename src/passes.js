@@ -204,6 +204,7 @@ export function finish(ck, roots, tests, every = []) {
       f.io = io.has(f);
     });
   }
+  bind(ck, order, visitNew);
   slices(ck, order, visitNew);
   // Constants in dependency order.
   const gs = [];
@@ -225,6 +226,115 @@ export function finish(ck, roots, tests, every = []) {
   for (const g of globals.keys()) put(g);
   if (ck.errors.length) return null;
   return { fns: order, globals: gs, roots, tests, ck };
+}
+
+// Rebuild a tree of expressions, or a whole body, with `fn` applied to every expression (innermost first).
+export function mapE(e, fn) {
+  let r = e;
+  const put = (k, v) => {
+    if (v !== e[k]) r = r === e ? { ...e, [k]: v } : ((r[k] = v), r);
+  };
+  const list = (k) => {
+    const n = e[k].map((x) => x && mapE(x, fn));
+    if (n.some((x, i) => x !== e[k][i])) put(k, n);
+  };
+  switch (e.op) {
+    case 'fld':
+    case 'comp':
+    case 'cast':
+    case 'neg':
+    case 'not':
+    case 'clone':
+    case 'take':
+    case 'retag':
+      put('e', mapE(e.e, fn));
+      break;
+    case 'idx':
+      put('a', mapE(e.a, fn));
+      put('i', mapE(e.i, fn));
+      break;
+    case 'bin':
+    case 'cmp':
+    case 'and':
+    case 'or':
+      put('a', mapE(e.a, fn));
+      put('b', mapE(e.b, fn));
+      break;
+    case 'sel':
+      put('c', mapE(e.c, fn));
+      put('a', mapE(e.a, fn));
+      put('b', mapE(e.b, fn));
+      break;
+    case 'call':
+    case 'intr':
+    case 'vec':
+    case 'mk':
+      list('args');
+      break;
+    case 'list':
+      list('els');
+      break;
+    case 'parmap':
+      put('n', mapE(e.n, fn));
+      list('args');
+      break;
+  }
+  return fn(r);
+}
+export function mapB(b, fn) {
+  return b.map((s) => {
+    const o = { ...s };
+    for (const k of ['e', 'c', 'p']) if (o[k]?.op) o[k] = mapE(o[k], fn);
+    if (s.op === 'for') {
+      o.a = mapE(s.a, fn);
+      o.b = mapE(s.b, fn);
+    }
+    if (s.op === 'if') {
+      o.a = mapB(s.a, fn);
+      o.b = s.b && mapB(s.b, fn);
+    }
+    if (s.body) o.body = mapB(s.body, fn);
+    return o;
+  });
+}
+
+// `text3d(p, TITLE)`: make a copy of text3d that reads TITLE directly. The GPU can't pass
+// lists around, and everywhere else it saves work.
+function bind(ck, order, add) {
+  const base = (e) => {
+    while (e.op === 'fld') e = e.e;
+    return e.op === 'glob' && !e.g.mut;
+  };
+  const made = new Map();
+  const same = (e) => (e.op === 'fld' ? `${same(e.e)}.${e.i}` : `g${e.g.id}`);
+  const tie = (e) => {
+    if (e.op !== 'call' || !e.f.body) return e;
+    const hit = e.args.map((a, i) => e.f.params[i]?.mode === 'val' && heap(a.t) && a.op !== 'str' && base(a));
+    if (!hit.some(Boolean)) return e;
+    const key = e.f.id + ':' + e.args.map((a, i) => (hit[i] ? same(a) : '')).join();
+    let f = made.get(key);
+    if (!f) {
+      f = { ...e.f, id: ++ck.ids, params: e.f.params.filter((_, i) => !hit[i]), tied: e.f };
+      made.set(key, f);
+      const to = new Map(e.f.params.map((p, i) => [p, hit[i] && e.args[i]]));
+      f.locals = e.f.locals.filter((l) => !to.get(l));
+      f.body = mapB(e.f.body, (x) => tie((x.op === 'loc' && to.get(x.l)) || x));
+      f.moved = true;
+    }
+    return { ...e, f, args: e.args.filter((_, i) => !hit[i]) };
+  };
+  let any = false;
+  for (const f of order)
+    if (f.body && f.globs.size) {
+      const b = mapB(f.body, tie);
+      f.body = b;
+      any = true;
+    }
+  if (!any || !made.size) return;
+  const old = order.slice();
+  order.length = 0;
+  add.reset();
+  old.filter((f) => add.roots.has(f)).forEach(add);
 }
 
 // `world(p, t).d` needs only the distance. Make a version of the function that

@@ -1,6 +1,6 @@
 {
   "name": "curtain-lang",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Curtain: one small compiled language for programs, apps and 3D films",
   "type": "module",
   "bin": {
@@ -16,13 +16,14 @@
     "src",
     "std",
     "runtime",
+    "vendor",
     "web",
     "examples",
-    "docs",
-    "editors"
+    "docs/AI-GUIDE.md"
   ],
   "scripts": {
-    "test": "node bin/curtain.js test tests --all && node tests/errors.mjs && node tests/docs.mjs && node tests/native.mjs"
+    "test": "node bin/curtain.js test tests --all && node tests/errors.mjs && node tests/docs.mjs && node tests/native.mjs",
+    "site": "node site/build.mjs"
   },
   "license": "MIT",
   "keywords": [
@@ -32,5 +33,11 @@
     "webassembly",
     "simd",
     "glsl"
-  ]
+  ],
+  "author": "Krishna Kumar",
+  "homepage": "https://krishna-kumar-1.github.io/curtain/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Krishna-kumar-1/curtain.git"
+  }
 }

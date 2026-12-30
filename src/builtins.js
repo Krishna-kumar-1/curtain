@@ -101,9 +101,7 @@ const jsonReader = (t) => {
     const opt = (f) => !f.def && f.t.name === 'Option';
     t.fields.forEach((f, i) => o.push(`var x${i}: ${show(f.t)}? = None`));
     o.push(`__j_open(mut j, '\\{')?`, `while !__j_shut(mut j, '}') {`, 'let k = __j_key(mut j)?');
-    t.fields.forEach((f, i) =>
-      o.push(`if k == ${q(f.name)} { x${i} = Some(__jget(mut j)?)`, 'continue }'),
-    );
+    t.fields.forEach((f, i) => o.push(`if k == ${q(f.name)} { x${i} = Some(__jget(mut j)?)`, 'continue }'));
     o.push('__j_skip(mut j)?', '}', 'if j.err.len() > 0 { return None }');
     const given = t.fields
       .map((f, i) =>
@@ -120,18 +118,81 @@ const jsonReader = (t) => {
       const n = v.ts.length;
       o.push(`if ${n ? '' : '!'}full && name == ${q(v.name)} {`);
       if (n > 1) o.push(`__j_open(mut j, '[')?`);
-      v.ts.forEach((x, i) => o.push(...(n > 1 ? ['__j_next(mut j)?'] : []), `let x${i}: ${show(x)} = __jget(mut j)?`));
+      v.ts.forEach((x, i) =>
+        o.push(...(n > 1 ? ['__j_next(mut j)?'] : []), `let x${i}: ${show(x)} = __jget(mut j)?`),
+      );
       if (n > 1) o.push(`__j_end(mut j, ']')?`);
       if (n) o.push(`__j_end(mut j, '}')?`);
-      o.push(`return Some(${t.name}.${v.name}${n ? `(${v.ts.map((_, i) => 'x' + i).join(', ')})` : ''})`, '}');
+      o.push(
+        `return Some(${t.name}.${v.name}${n ? `(${v.ts.map((_, i) => 'x' + i).join(', ')})` : ''})`,
+        '}',
+      );
     }
-    o.push(
-      `__j_fail(mut j, "\`{name}\` isn't one of ${t.variants.map((v) => v.name).join(', ')}")`,
-      'None',
-    );
+    o.push(`__j_fail(mut j, "\`{name}\` isn't one of ${t.variants.map((v) => v.name).join(', ')}")`, 'None');
   }
   return [...o, '}'].join('\n');
 };
+
+// ---- text, pictures and models, prepared while compiling ----
+const asset = (kind, type, opts, fields) => ({
+  go(c, a, tok) {
+    if (!c.f.isConst)
+      throw c.err(
+        'E070',
+        `\`${kind}\` prepares its data before the program runs, so it can't be used here`,
+        tok,
+        {
+          hint: `put it at the top level: \`const ${kind === 'letters' ? 'TITLE' : kind.toUpperCase()} = ${kind}(...)\``,
+        },
+      );
+    const d = c.ck.types.get(type);
+    if (!d?.std)
+      throw c.err('E100', `\`${kind}\` belongs to films`, tok, { hint: 'add `use film` at the top' });
+    const plain = (x) => {
+      const e = x.e;
+      if (e.k === 'str' && e.parts.length === 1 && 's' in e.parts[0]) return e.parts[0].s;
+      if (e.k === 'int' || e.k === 'float') return Number(e.v);
+      throw c.err('E070', 'this has to be written out here, because it is needed while compiling', e.tok);
+    };
+    const what = {};
+    a.forEach((x, i) => {
+      const n = x.name || (i === 0 ? 'of' : null);
+      if (!n || (x.name && !(x.name in opts)))
+        throw c.err(
+          'E065',
+          x.name ? `\`${kind}\` has no option \`${x.name}\`` : 'name this option',
+          x.at || x.e.tok,
+          {
+            hint: `options are: ${Object.keys(opts).join(', ')}`,
+          },
+        );
+      const v = plain(x);
+      if (x.name && typeof v !== opts[x.name])
+        throw c.err(
+          'E101',
+          `\`${x.name}\` should be ${opts[x.name] === 'string' ? 'text' : 'a number'}`,
+          x.e.tok,
+        );
+      what[n] = v;
+    });
+    if (typeof what.of !== 'string')
+      throw c.err(
+        'E065',
+        `\`${kind}\` needs ${kind === 'letters' ? 'the text to show' : 'a file name'} in quotes`,
+        tok,
+      );
+    if (!c.ck.load.asset) throw c.err('E070', `\`${kind}\` isn't available here`, tok);
+    const r = c.ck.load.asset(kind, what, tok.file);
+    if (r.error) throw c.err('E071', r.error, a[0].e.tok, r.hint ? { hint: r.hint } : {});
+    const t = c.ck.inst(d, []);
+    const args = t.fields.map((f) => {
+      const v = fields[f.name] ? fields[f.name](r) : r[f.name];
+      if (isArr(f.t)) return { op: 'blob', data: v, t: f.t, own: true, fx: 0 };
+      return K(f.t === T.bool ? !!v : f.t.int ? BigInt(v) : Math.fround(v), f.t);
+    });
+    return { op: 'mk', args, t, own: true, fx: 0 };
+  },
+});
 
 const math1 = (name, ints) => ({
   fits: (t) => t.num || !!t.vec,
@@ -455,6 +516,15 @@ export const BUILTINS = {
   __zone: {
     go(c, a, tok) {
       return c.intr('zone', [], T.i32, tok, 1);
+    },
+  },
+  letters: asset('letters', 'Letters', { font: 'string', detail: 'number', spacing: 'number' }, {}),
+  photo: asset('photo', 'Photo', { size: 'number' }, {}),
+  model: asset('model', 'Model', { detail: 'number' }, {}),
+  // __has(name): did the program write its own version of this function? Decided while compiling.
+  __has: {
+    go(c, a) {
+      return { ...K(!!c.ck.fns.get(a[0].e.parts[0].s)?.some((d) => !d.std), T.bool), known: true };
     },
   },
   now: {

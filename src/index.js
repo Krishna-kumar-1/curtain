@@ -2,7 +2,7 @@
 import { Checker, sigText } from './check.js';
 import { emitC } from './backend_c.js';
 import { emitWasm } from './backend_wasm.js';
-import { emitGLSL, wrapShader } from './backend_glsl.js';
+import { emitGLSL, wrapShader, Words } from './backend_glsl.js';
 import { load as loadWasm, Panic } from './wasm_host.js';
 import { describe, render, Diag, lineCol } from './diag.js';
 import { lex } from './lexer.js';
@@ -37,7 +37,7 @@ export function check(file, src, load, mode = { all: true }, extra = null) {
   let prog = null;
   const own = ck.add(file, src);
   if (extra) extra(ck);
-  if (ck.files.has('std/film.ctn') && !ck.errors.length)
+  if (ck.files.has('std/film.ctn') && ck.fns.has('__march') && !ck.errors.length)
     for (const [n, sig] of [
       ['camera', 'fn camera(t: f32) -> Camera = orbit()'],
       ['world', 'fn world(p: vec3, t: f32) -> Surf = sphere(p, 1.0).paint(vec3(0.8))'],
@@ -89,6 +89,10 @@ export function constReader(prog) {
         n = take('i32');
       take('i32');
       const el = t.el || T.u8;
+      if (el === T.f32 || el === T.u32 || el === T.i32)
+        return new { f32: Float32Array, u32: Uint32Array, i32: Int32Array }[el.k](
+          mem.buffer.slice(p, p + n * 4),
+        );
       const out = [];
       const L = layout(el);
       for (let i = 0; i < n; i++) {
@@ -153,16 +157,20 @@ export function constReader(prog) {
 
 export function shaders(res) {
   const { prog } = res;
-  const find = (n) => prog.roots.find((r) => r.name === n);
   const cv = constReader(prog);
-  const a = emitGLSL(prog, find('__gpu'), cv),
-    b = emitGLSL(prog, find('__gpu_grade'), cv);
-  return {
-    draw: wrapShader(a),
-    grade: `#version 300 es\nprecision highp float; precision highp int;\nuniform vec2 uRes; uniform sampler2D uImage; out vec4 color;\n${b.code}\nvoid main() { vec2 q = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y); vec3 c = texture(uImage, gl_FragCoord.xy / uRes).rgb; color = vec4(${b.entry}(c, q, uRes), 1.0); }`,
-  };
+  const words = new Words();
+  const [fast, film, grade] = ['__gpu_fast', '__gpu_film', '__gpu_grade'].map((n) => {
+    const g = emitGLSL(
+      prog,
+      prog.roots.find((r) => r.name === n),
+      cv,
+      words,
+    );
+    return wrapShader(n, g);
+  });
+  return { fast, film, grade, words: words.size ? words.all() : null };
 }
-export const FILM_ROOTS = ['__film_info', '__gpu', '__gpu_grade'];
+export const FILM_ROOTS = ['__film_info', '__gpu_fast', '__gpu_film', '__gpu_grade'];
 
 // ---- who depends on what ----
 export function graph(ck) {

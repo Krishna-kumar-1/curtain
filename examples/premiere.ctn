@@ -1,0 +1,63 @@
+// Premiere: a velvet curtain opens on golden letters. Loops forever.
+//   ctn film premiere.ctn --look film
+use film
+
+film "Premiere" { size: 1280x720, fps: 30, length: 10s, samples: 48, exposure: 1.15, glare: 0.1 }
+
+const TITLE = letters("Curtain")
+
+// 0 is closed, 1 is wide open. It closes again before the end, so the film loops.
+fn open(t: f32) -> f32 = during(t, 0.4, 3.4) * (1.0 - during(t, 8.0, 9.9))
+
+fn camera(t: f32) -> Camera {
+  let a = sin(t / 10.0 * TAU) * 0.16
+  let near = mix(9.6, 7.6, open(t))
+  Camera(from: vec3(sin(a) * near, 1.75, cos(a) * near), at: vec3(0, 1.45, 0), lens: 36deg, blur: 0.02)
+}
+
+fn sun(t: f32) -> Sun = Sun(color: vec3(0))
+fn haze(t: f32) -> f32 = 0
+fn sky(d: vec3, t: f32) -> vec3 =
+  mix(vec3(0.030, 0.020, 0.028), vec3(0.10, 0.07, 0.09), clamp(d.y, 0.0, 1.0)) + vec3(1.0, 0.72, 0.42) * (0.85 * smoothstep(0.55, 1.0, d.z) * smoothstep(-0.25, 0.25, d.y)) + vec3(1.0, 0.82, 0.62) * (2.2 * smoothstep(0.90, 0.97, dot(d, normalize(vec3(-0.55, 0.65, 0.75))))) + vec3(0.7, 0.8, 1.0) * (1.6 * smoothstep(0.93, 0.98, dot(d, normalize(vec3(0.8, 0.45, 0.5)))))
+
+// Two warm lights in front, a pink and a blue one behind the letters.
+fn lamps(t: f32) -> Lamps = Lamps(
+  Lamp(vec3(-3.6, 5.2, 5.0), vec3(1.0, 0.80, 0.58) * 46.0, 0.35),
+  Lamp(vec3(3.8, 5.0, 4.6), vec3(1.0, 0.86, 0.70) * 34.0, 0.35),
+  Lamp(vec3(-2.6, 3.4, -2.4), vec3(1.0, 0.25, 0.42) * 16.0, 0.25),
+  Lamp(vec3(2.6, 3.4, -2.4), vec3(0.35, 0.45, 1.0) * 16.0, 0.25))
+
+fn world(p: vec3, t: f32) -> Surf = drapes(p, t) | floor_(p) | back(p) | name(p)
+
+fn name(p: vec3) -> Surf = text3d((p - vec3(0, 1.32, 0)) / 1.12, TITLE, depth: 0.42, round: 0.035).of(gold(0.2)).grown(1.12)
+fn grown(s: Surf, by: f32) -> Surf = s.with(d: s.d * by)
+
+fn floor_(p: vec3) -> Surf {
+  let d = ground(p)
+  if d > 0.05 { return Surf(d) }
+  let board = floor(p.z * 2.2)
+  let gap = smoothstep(0.47, 0.495, abs(fract(p.z * 2.2) - 0.5))
+  let m = wood(p + vec3(board * 7.3, board * 1.7, 0), vec3(0.30, 0.13, 0.06))
+  Surf(d, m.with(color: m.color * (1.0 - gap * 0.75), rough: 0.24, coat: 0.7))
+}
+
+// The plain curtain at the very back.
+fn back(p: vec3) -> Surf = ((p.z + 3.6 - 0.10 * sin(p.x * 5.0) - 0.04 * sin(p.x * 11.0 + 1.0)) * 0.7).of(velvet(vec3(0.10, 0.012, 0.035)))
+
+// Both halves at once: the scene is the same left and right.
+fn drapes(p: vec3, t: f32) -> Surf {
+  let o = open(t)
+  let from = mix(-0.05, 3.15, o)
+  let x = abs(p.x)
+  let rough = max(abs(p.z - 1.7) - 0.45, from - x)
+  if rough > 0.25 { return Surf(rough - 0.1) }
+  // The same cloth in less space makes deeper folds.
+  let u = (x - from) / (5.4 - from)
+  let deep = mix(0.13, 0.24, o)
+  let sway = sin(t / 10.0 * TAU * 3.0 + p.y * 1.3) * 0.03 * (1.0 - p.y / 6.0)
+  let fold = sin(u * 58.0 + sin(p.y * 0.8 + x) * 0.25) * deep + sin(u * 25.0 + 1.0) * 0.06 + sway
+  let cloth = max(abs(p.z - 1.7 - fold) - 0.03, from - x) * mix(0.42, 0.26, o)
+  let hem = smoothstep(0.02, 0.0, abs(p.y - 0.42) - 0.09)
+  let red = velvet(vec3(0.42, 0.010, 0.030))
+  Surf(cloth, blend(red, gold(0.35), hem))
+}

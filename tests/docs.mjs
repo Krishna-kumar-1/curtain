@@ -4,11 +4,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import * as C from '../src/index.js';
 import { compileWeb, kindOf } from '../src/web.js';
+import { nodeAssets } from '../src/assets/node.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const load = (p) => {
   const f = path.join(root, 'std', p + '.ctn');
   return fs.existsSync(f) ? { file: `std/${p}.ctn`, src: fs.readFileSync(f, 'utf8'), std: true } : null;
 };
+load.asset = nodeAssets();
 let bad = 0,
   n = 0;
 const one = (name, src) => {

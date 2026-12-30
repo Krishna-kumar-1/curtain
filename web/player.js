@@ -1,28 +1,71 @@
 // Plays a Curtain film on the graphics card.
 // * Playing: the fast look, at whatever resolution this device can keep smooth.
-// * Paused: the film look, one more light path per pixel each moment, so the picture keeps getting cleaner.
+// * Paused: the film look. Light paths keep adding up and get cleaned, so the picture turns photographic.
+// * Dragging turns the camera.
+const VERT =
+  '#version 300 es\nvoid main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }';
+const TOP =
+  '#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\nout vec4 o; uniform vec2 uRes;\n';
+const TOOLS = {
+  // Take the surface colour out before cleaning, so that patterns stay sharp.
+  prep: `uniform sampler2D uA, uC; uniform float uN;
+void main() { ivec2 p = ivec2(gl_FragCoord.xy); vec4 a = texelFetch(uA, p, 0); vec3 k = a.rgb / (texelFetch(uC, p, 0).rgb + 0.01);
+  float y = dot(k, vec3(0.3, 0.6, 0.1)); o = vec4(k, max(a.a - y * y, 0.0) / max(uN - 1.0, 1.0) + (uN < 4.0 ? 0.3 * y * y / uN : 0.0)); }`,
+  // Average neighbours that belong to the same surface.
+  clean: `uniform sampler2D uA, uB; uniform int uGap;
+void main() { ivec2 p = ivec2(gl_FragCoord.xy), hi = ivec2(uRes) - 1; vec4 a = texelFetch(uA, p, 0), g = texelFetch(uB, p, 0);
+  float zx = min(abs(texelFetch(uB, min(p + ivec2(1, 0), hi), 0).w - g.w), abs(g.w - texelFetch(uB, max(p - ivec2(1, 0), ivec2(0)), 0).w));
+  float zy = min(abs(texelFetch(uB, min(p + ivec2(0, 1), hi), 0).w - g.w), abs(g.w - texelFetch(uB, max(p - ivec2(0, 1), ivec2(0)), 0).w));
+  float y = dot(a.rgb, vec3(0.3, 0.6, 0.1)), loose = 1.0 / (4.0 * sqrt(max(a.w, 0.0)) + 0.004 + 0.01 * y);
+  float K[3] = float[3](0.375, 0.25, 0.0625); vec4 s = vec4(a.rgb, a.w * 0.140625) * 0.140625; float w = 0.140625;
+  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) { ivec2 q = p + ivec2(i, j) * uGap;
+    if ((i == 0 && j == 0) || any(lessThan(q, ivec2(0))) || any(greaterThan(q, hi))) continue;
+    vec4 c = texelFetch(uA, q, 0), k = texelFetch(uB, q, 0);
+    float far = abs(k.w - g.w) / ((zx * float(abs(i)) + zy * float(abs(j))) * float(uGap) * 1.5 + 0.004 * g.w + 0.0005);
+    float m = K[abs(i)] * K[abs(j)] * pow(clamp(dot(g.xyz, k.xyz), 0.0, 1.0), 64.0) * exp(-min(far + abs(dot(c.rgb, vec3(0.3, 0.6, 0.1)) - y) * loose, 40.0));
+    s += vec4(c.rgb * m, c.w * m * m); w += m; }
+  o = vec4(s.rgb / w, s.w / (w * w)); }`,
+  remix: `uniform sampler2D uA, uC; void main() { ivec2 p = ivec2(gl_FragCoord.xy); o = vec4(texelFetch(uA, p, 0).rgb * (texelFetch(uC, p, 0).rgb + 0.01), 1.0); }`,
+  smaller: `uniform sampler2D uA; uniform vec2 uStep; void main() { vec2 q = gl_FragCoord.xy / uRes; vec2 d = uStep * 0.5;
+  o = 0.25 * (texture(uA, q + d) + texture(uA, q - d) + texture(uA, q + vec2(d.x, -d.y)) + texture(uA, q + vec2(-d.x, d.y))); }`,
+  smear: `uniform sampler2D uA; uniform vec2 uStep; void main() { vec2 q = gl_FragCoord.xy / uRes; float K[5] = float[5](0.2270270, 0.1945946, 0.1216216, 0.0540541, 0.0162162);
+  o = texture(uA, q) * K[0]; for (int i = 1; i < 5; i++) o += (texture(uA, q + uStep * float(i)) + texture(uA, q - uStep * float(i))) * K[i]; }`,
+  glare: `uniform sampler2D uA, uB, uC, uD, uE; uniform float uAmount; void main() { vec2 q = gl_FragCoord.xy / uRes;
+  o = mix(texture(uA, q), (texture(uB, q) + texture(uC, q) + texture(uD, q) + texture(uE, q)) * 0.25, uAmount); }`,
+};
 export class FilmPlayer {
   constructor(canvas, onState) {
     this.c = canvas;
     this.on = onState || (() => {});
     this.t = 0;
+    this.look = [0, 0, 0];
     this.playing = false;
     this.scale = 0.6;
     this.slow = 0;
     this.raf = 0;
     this.audio = null;
     this.dead = false;
+    this.seen = true;
+    this.pool = new Map();
     this.g = canvas.getContext('webgl2', {
       antialias: false,
       alpha: false,
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
-    this.float = this.g && this.g.getExtension('EXT_color_buffer_float');
-    if (this.g) this.g.getExtension('KHR_parallel_shader_compile');
+    const g = this.g;
+    if (!g) return;
+    this.full = g.getExtension('EXT_color_buffer_float');
+    this.half = this.full || g.getExtension('EXT_color_buffer_half_float');
+    this.par = g.getExtension('KHR_parallel_shader_compile');
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.dead = true;
+      this.on({ busy: 'The graphics card took a break. Reload the page to continue.' });
+    });
   }
   get ok() {
-    return !!this.g && !!this.float;
+    return !!this.g && !!this.half;
   }
   build(src) {
     const g = this.g;
@@ -32,21 +75,16 @@ export class FilmPlayer {
       g.compileShader(x);
       return x;
     };
-    const v = mk(
-        g.VERTEX_SHADER,
-        '#version 300 es\nvoid main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }',
-      ),
+    const p = g.createProgram(),
       f = mk(g.FRAGMENT_SHADER, src);
-    const p = g.createProgram();
-    g.attachShader(p, v);
+    g.attachShader(p, mk(g.VERTEX_SHADER, VERT));
     g.attachShader(p, f);
     g.linkProgram(p);
     return { p, f, u: {} };
   }
   async ready(q) {
-    const g = this.g,
-      par = g.getExtension('KHR_parallel_shader_compile');
-    while (par && !g.getProgramParameter(q.p, par.COMPLETION_STATUS_KHR)) {
+    const g = this.g;
+    while (this.par && !g.getProgramParameter(q.p, this.par.COMPLETION_STATUS_KHR)) {
       await new Promise((r) => setTimeout(r, 30));
       if (this.dead || g.isContextLost()) return false;
     }
@@ -57,94 +95,140 @@ export class FilmPlayer {
     return true;
   }
   async load(film) {
-    const my = (this.token = {});
+    const my = (this.token = {}),
+      g = this.g;
     this.on({ busy: 'Preparing for your graphics card' });
-    const pin = (n) => film.shaders.draw.replace('uniform int uMode;', `const int uMode = ${n};`);
-    const fast = this.build(pin(0)),
+    this.tools ||= Object.fromEntries(Object.entries(TOOLS).map(([k, s]) => [k, this.build(TOP + s)]));
+    const fast = this.build(film.shaders.fast),
       grade = this.build(film.shaders.grade);
     const ok = (await this.ready(fast)) && (await this.ready(grade));
     if (this.token !== my || !ok) return;
-    for (const k of ['fast', 'grade', 'fine']) if (this[k]) this.g.deleteProgram(this[k].p);
-    this.fast = fast;
-    this.grade = grade;
-    this.fine = null;
-    this.fineSrc = pin(1);
-    this.film = film;
-    this.pcm = null;
+    for (const k of ['fast', 'grade', 'fine']) if (this[k]) g.deleteProgram(this[k].p);
+    Object.assign(this, { fast, grade, fine: null, noFine: false, film, pcm: null });
+    if (this.words) g.deleteTexture(this.words);
+    const w = film.shaders.words;
+    this.words = null;
+    if (w) {
+      const W = 2048,
+        H = Math.ceil(w.length / W);
+      const all = new Uint32Array(W * H);
+      all.set(w);
+      this.words = g.createTexture();
+      g.activeTexture(g.TEXTURE7);
+      g.bindTexture(g.TEXTURE_2D, this.words);
+      g.texImage2D(g.TEXTURE_2D, 0, g.R32UI, W, H, 0, g.RED_INTEGER, g.UNSIGNED_INT, all);
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST);
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
+    }
     this.t = Math.min(this.t, film.info.length);
     this.reset();
-    this.on({ busy: null });
+    this.on({ busy: null, loaded: true });
     this.kick();
   }
-  size(w, h) {
+  // A named place to draw into, remade when its size changes. `n` pictures at once.
+  target(name, w, h, n = 1, exact = false) {
     const g = this.g;
-    if (this.w === w && this.h === h && this.tx) return;
-    (this.tx || []).forEach((x) => {
-      g.deleteTexture(x.t);
+    let x = this.pool.get(name);
+    if (x && x.w === w && x.h === h) return x;
+    if (x) {
+      x.tex.forEach((t) => g.deleteTexture(t));
       g.deleteFramebuffer(x.f);
-    });
-    this.w = w;
-    this.h = h;
-    this.tx = [0, 1].map(() => {
+    }
+    const f = g.createFramebuffer();
+    g.bindFramebuffer(g.FRAMEBUFFER, f);
+    const tex = Array.from({ length: n }, (_, i) => {
       const t = g.createTexture();
+      g.activeTexture(g.TEXTURE0);
       g.bindTexture(g.TEXTURE_2D, t);
-      g.texStorage2D(g.TEXTURE_2D, 1, g.RGBA16F, w, h);
-      for (const [k, v] of [
-        [g.TEXTURE_MIN_FILTER, g.LINEAR],
-        [g.TEXTURE_MAG_FILTER, g.LINEAR],
+      g.texStorage2D(g.TEXTURE_2D, 1, exact && this.full ? g.RGBA32F : g.RGBA16F, w, h);
+      const k = exact ? g.NEAREST : g.LINEAR;
+      for (const [a, b] of [
+        [g.TEXTURE_MIN_FILTER, k],
+        [g.TEXTURE_MAG_FILTER, k],
         [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE],
         [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE],
       ])
-        g.texParameteri(g.TEXTURE_2D, k, v);
-      const f = g.createFramebuffer();
-      g.bindFramebuffer(g.FRAMEBUFFER, f);
-      g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0);
-      return { t, f };
+        g.texParameteri(g.TEXTURE_2D, a, b);
+      g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0 + i, g.TEXTURE_2D, t, 0);
+      return t;
     });
+    g.drawBuffers(tex.map((_, i) => g.COLOR_ATTACHMENT0 + i));
+    this.pool.set(name, (x = { w, h, f, tex }));
+    return x;
+  }
+  pass(q, to, textures, set = {}, tile) {
+    const g = this.g;
+    const u = (n) => (q.u[n] ??= g.getUniformLocation(q.p, n));
+    const [w, h] = to ? [to.w, to.h] : [this.c.width, this.c.height];
+    g.bindFramebuffer(g.FRAMEBUFFER, to ? to.f : null);
+    g.viewport(0, 0, w, h);
+    g.useProgram(q.p);
+    g.uniform2f(u('uRes'), w, h);
+    Object.entries(textures).forEach(([n, t], i) => {
+      g.activeTexture(g.TEXTURE0 + i);
+      g.bindTexture(g.TEXTURE_2D, t);
+      g.uniform1i(u(n), i);
+    });
+    if (this.words) {
+      g.activeTexture(g.TEXTURE7);
+      g.bindTexture(g.TEXTURE_2D, this.words);
+      g.uniform1i(u('uData'), 7);
+    }
+    g.uniform1f(u('uTime'), this.t);
+    g.uniform3f(u('uLook'), ...this.look);
+    for (const [n, v] of Object.entries(set))
+      if (Array.isArray(v)) g.uniform2f(u(n), ...v);
+      else if (n === 'uGap' || n === 'uSample') g.uniform1i(u(n), v);
+      else g.uniform1f(u(n), v);
+    if (tile) {
+      g.enable(g.SCISSOR_TEST);
+      g.scissor(...tile);
+    }
+    g.drawArrays(g.TRIANGLES, 0, 3);
+    if (tile) g.disable(g.SCISSOR_TEST);
+  }
+  // Glow around bright spots, then develop the picture onto the page.
+  show(x) {
+    const amount = this.film.info.glare ?? 0;
+    let img = x.tex[0];
+    if (amount > 0) {
+      let src = x;
+      const soft = [];
+      for (let k = 0; k < 5; k++) {
+        const w = Math.max(4, src.w >> 1),
+          h = Math.max(4, src.h >> 1);
+        const a = this.target('s' + k, w, h),
+          b = this.target('r' + k, w, h);
+        this.pass(this.tools.smaller, a, { uA: src.tex[0] }, { uStep: [1 / src.w, 1 / src.h] });
+        if (k) {
+          this.pass(this.tools.smear, b, { uA: a.tex[0] }, { uStep: [1 / w, 0] });
+          this.pass(this.tools.smear, a, { uA: b.tex[0] }, { uStep: [0, 1 / h] });
+          soft.push(a.tex[0]);
+        }
+        src = a;
+      }
+      const to = this.target('glare', x.w, x.h);
+      this.pass(
+        this.tools.glare,
+        to,
+        { uA: img, uB: soft[0], uC: soft[1], uD: soft[2], uE: soft[3] },
+        { uAmount: amount },
+      );
+      img = to.tex[0];
+    }
+    this.pass(this.grade, null, { uImage: img });
   }
   reset() {
     this.n = 0;
     this.tile = 0;
     this.shown = false;
   }
-  uni(q, n) {
-    return (q.u[n] ??= this.g.getUniformLocation(q.p, n));
-  }
-  draw(q, target, sample, tile) {
-    const g = this.g;
-    g.bindFramebuffer(g.FRAMEBUFFER, target.f);
-    g.viewport(0, 0, this.w, this.h);
-    g.useProgram(q.p);
-    g.activeTexture(g.TEXTURE0);
-    g.bindTexture(g.TEXTURE_2D, this.tx[target === this.tx[0] ? 1 : 0].t);
-    g.uniform1i(this.uni(q, 'uPrev'), 0);
-    g.uniform2f(this.uni(q, 'uRes'), this.w, this.h);
-    g.uniform1f(this.uni(q, 'uTime'), this.t);
-    g.uniform1i(this.uni(q, 'uSample'), sample);
-    if (tile) {
-      g.enable(g.SCISSOR_TEST);
-      g.scissor(...tile);
-    }
-    g.drawArrays(g.TRIANGLES, 0, 3);
-    g.disable(g.SCISSOR_TEST);
-  }
-  show(x) {
-    const g = this.g;
-    g.bindFramebuffer(g.FRAMEBUFFER, null);
-    g.viewport(0, 0, this.c.width, this.c.height);
-    g.useProgram(this.grade.p);
-    g.activeTexture(g.TEXTURE0);
-    g.bindTexture(g.TEXTURE_2D, x.t);
-    g.uniform1i(this.uni(this.grade, 'uImage'), 0);
-    g.uniform2f(this.uni(this.grade, 'uRes'), this.c.width, this.c.height);
-    g.drawArrays(g.TRIANGLES, 0, 3);
-  }
   fit() {
     const { w, h } = this.film.info;
     const r = this.c.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = Math.max(160, Math.min(1920, Math.round((r.width || 640) * dpr)));
-    const H = Math.round((W * h) / w);
+    const H = this.fill && r.height ? Math.round((W * r.height) / r.width) : Math.round((W * h) / w);
     if (this.c.width !== W || this.c.height !== H) {
       this.c.width = W;
       this.c.height = H;
@@ -152,26 +236,36 @@ export class FilmPlayer {
     }
   }
   kick() {
-    if (!this.raf && this.film && !this.dead) {
+    if (!this.raf && this.film && !this.dead && this.seen) {
       this.last = 0;
       this.raf = requestAnimationFrame((x) => this.step(x));
     }
   }
+  visible(on) {
+    this.seen = on;
+    if (on) this.kick();
+  }
   step(now) {
     this.raf = 0;
-    if (this.dead || !this.film || this.g.isContextLost()) return;
+    if (this.dead || !this.film || !this.seen || this.g.isContextLost()) return;
     const dt = this.last ? now - this.last : 16;
     this.last = now;
+    const again = () => {
+      this.raf = requestAnimationFrame((x) => this.step(x));
+    };
     this.fit();
     const even = (x) => Math.max(16, Math.round(x / 2) * 2);
-    if (this.playing) {
-      const live = this.src && this.audio.state === 'running';
-      this.t = live
-        ? Math.min(this.audio.currentTime - this.at0, this.film.info.length)
-        : this.t + Math.min(dt, 100) / 1000;
-      if (this.t >= this.film.info.length) {
-        this.t = 0;
-        if (this.src) this.startSound();
+    const size = (k) => [even(this.c.width * k), even(this.c.height * k)];
+    if (this.playing || this.held) {
+      if (this.playing) {
+        const live = this.src && this.audio.state === 'running';
+        this.t = live
+          ? Math.min(this.audio.currentTime - this.at0, this.film.info.length)
+          : this.t + Math.min(dt, 100) / 1000;
+        if (this.t >= this.film.info.length) {
+          this.t = 0;
+          if (this.src) this.startSound();
+        }
       }
       // Keep it smooth: shrink the picture when frames take too long, grow it back when there is room.
       this.slow = this.slow * 0.85 + dt * 0.15;
@@ -182,64 +276,76 @@ export class FilmPlayer {
         this.scale = Math.min(1, this.scale * 1.12);
         this.calm = 0;
       }
-      this.size(even(this.c.width * this.scale), even(this.c.height * this.scale));
-      this.draw(this.fast, this.tx[0], 0);
-      this.show(this.tx[0]);
+      const x = this.target('live', ...size(this.scale));
+      this.pass(this.fast, x, {});
+      this.show(x);
       this.reset();
-      this.on({ t: this.t, res: [this.w, this.h] });
-      this.kick();
+      this.on({ t: this.t, live: true });
+      again();
       return;
     }
     if (!this.shown) {
-      this.size(
-        even(this.c.width * Math.max(0.5, this.scale)),
-        even(this.c.height * Math.max(0.5, this.scale)),
-      );
-      this.draw(this.fast, this.tx[0], 0);
-      this.show(this.tx[0]);
+      const x = this.target('live', ...size(Math.max(0.5, this.scale)));
+      this.pass(this.fast, x, {});
+      this.show(x);
       this.shown = true;
       this.n = 0;
       this.tile = 0;
       this.rest = now;
       this.on({ t: this.t, n: 0 });
-      this.kick();
+      again();
       return;
     }
-    if (this.noFine || now - this.rest < 350) {
-      if (!this.noFine) this.kick();
+    if (this.noFine) return;
+    if (now - this.rest < 350) {
+      again();
       return;
     }
     if (!this.fine) {
-      const q = (this.fine = this.build(this.fineSrc));
-      q.wait = this.ready(q).then(
-        (ok) => {
-          q.ok = ok;
-        },
-        () => {
-          this.noFine = true;
-        },
+      const q = (this.fine = this.build(this.film.shaders.film));
+      this.ready(q).then(
+        (ok) => (q.ok = ok),
+        () => (this.noFine = true),
       );
     }
-    const max = this.film.info.samples * 4;
-    if (this.fine.ok && this.n < max) {
-      // Work in tiles so that weak graphics chips stay responsive.
-      const T = 6;
-      this.per = Math.min(T * T * 2, Math.max(1, (this.per || 3) * (dt > 40 ? 0.6 : dt < 20 ? 1.15 : 1)));
-      for (let k = 0; k < Math.round(this.per) && this.n < max; k++) {
-        const tw = Math.ceil(this.w / T),
-          th = Math.ceil(this.h / T);
-        const x = this.tile % T,
-          y = Math.floor(this.tile / T);
-        this.draw(this.fine, this.tx[this.n % 2 ? 0 : 1], this.n, [x * tw, y * th, tw, th]);
-        if (++this.tile === T * T) {
-          this.tile = 0;
-          this.show(this.tx[this.n % 2 ? 0 : 1]);
-          this.n++;
-          this.on({ t: this.t, n: this.n, max });
-        }
+    const max = Math.max(64, this.film.info.samples * 2);
+    if (this.fine.ok && this.n < max) this.refine(size(Math.max(0.6, this.scale)), dt, max);
+    if (this.n < max) again();
+  }
+  refine([w, h], dt, max) {
+    // Work in tiles so that weak graphics chips stay responsive.
+    const T = 6;
+    const set = [this.target('sum0', w, h, 3, true), this.target('sum1', w, h, 3, true)];
+    this.per = Math.min(T * T * 2, Math.max(1, (this.per || 3) * (dt > 40 ? 0.6 : dt < 20 ? 1.15 : 1)));
+    for (let k = 0; k < Math.round(this.per) && this.n < max; k++) {
+      const tw = Math.ceil(w / T),
+        th = Math.ceil(h / T);
+      const x = this.tile % T,
+        y = Math.floor(this.tile / T);
+      const from = set[this.n % 2],
+        to = set[1 - (this.n % 2)];
+      this.pass(this.fine, to, { uA: from.tex[0], uB: from.tex[1], uC: from.tex[2] }, { uSample: this.n }, [
+        x * tw,
+        y * th,
+        tw,
+        th,
+      ]);
+      if (++this.tile < T * T) continue;
+      this.tile = 0;
+      this.n++;
+      if (this.n > 8 && this.n % 4) continue;
+      let a = this.target('clean0', w, h, 1, true),
+        b = this.target('clean1', w, h, 1, true);
+      this.pass(this.tools.prep, a, { uA: to.tex[0], uC: to.tex[2] }, { uN: this.n });
+      for (const gap of [1, 2, 4, 8]) {
+        this.pass(this.tools.clean, b, { uA: a.tex[0], uB: to.tex[1] }, { uGap: gap });
+        [a, b] = [b, a];
       }
+      const done = this.target('done', w, h);
+      this.pass(this.tools.remix, done, { uA: a.tex[0], uC: to.tex[2] });
+      this.show(done);
+      this.on({ t: this.t, n: this.n, max });
     }
-    if (this.n < max) this.kick();
   }
   startSound() {
     this.stopSound();
@@ -266,14 +372,12 @@ export class FilmPlayer {
     }
   }
   stopSound() {
-    if (this.src) {
-      try {
-        this.src.stop();
-      } catch {
-        /* already ended */
-      }
-      this.src = null;
+    try {
+      this.src?.stop();
+    } catch {
+      /* already ended */
     }
+    this.src = null;
   }
   mute(m) {
     this.muted = m;
@@ -304,17 +408,53 @@ export class FilmPlayer {
     this.dead = true;
     this.stopSound();
     cancelAnimationFrame(this.raf);
+    this.g?.getExtension('WEBGL_lose_context')?.loseContext();
   }
+}
+// Drag to turn the camera. Calls `tap` when it was only a click.
+export function dragLook(el, p, tap) {
+  let at = null,
+    far = 0;
+  el.style.touchAction = 'pan-y';
+  el.addEventListener('pointerdown', (e) => {
+    at = [e.clientX, e.clientY];
+    far = 0;
+    el.setPointerCapture?.(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!at) return;
+    const dx = e.clientX - at[0],
+      dy = e.clientY - at[1];
+    far += Math.abs(dx) + Math.abs(dy);
+    if (far < 5) return;
+    at = [e.clientX, e.clientY];
+    p.look[0] -= dx * 0.007;
+    if (e.pointerType !== 'touch') p.look[1] = Math.max(-1.5, Math.min(1.5, p.look[1] + dy * 0.006));
+    p.held = true;
+    p.reset();
+    p.kick();
+  });
+  const end = (e) => {
+    if (!at) return;
+    at = null;
+    p.held = false;
+    p.reset();
+    p.kick();
+    if (far < 5 && e.type === 'pointerup') tap?.();
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
 }
 // The player with its buttons, inside any element.
 export function filmView(root, film, o = {}) {
   root.innerHTML =
-    '<div class="cf"><canvas></canvas><div class="cf-busy" role="status"></div><div class="cf-bar"><button class="cf-play" aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor"/></svg></button><input class="cf-seek" type="range" min="0" step="0.01" aria-label="Position"><span class="cf-time"></span><button class="cf-mute" aria-label="Sound"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor"/></svg></button></div></div>';
+    '<div class="cf"><canvas></canvas><div class="cf-busy" role="status"></div><div class="cf-look"></div><div class="cf-bar"><button class="cf-play" aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor"/></svg></button><input class="cf-seek" type="range" min="0" step="0.01" aria-label="Position"><span class="cf-time"></span><button class="cf-mute" aria-label="Sound"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor"/></svg></button></div></div>';
   const $ = (s) => root.querySelector(s);
   const cv = $('canvas'),
     seek = $('.cf-seek'),
     time = $('.cf-time'),
     busy = $('.cf-busy'),
+    look = $('.cf-look'),
     pp = $('.cf-play path'),
     mp = $('.cf-mute path');
   let info = film.info,
@@ -335,6 +475,11 @@ export function filmView(root, film, o = {}) {
     if ('t' in s) {
       seek.value = s.t;
       time.textContent = `${s.t.toFixed(1)}s`;
+      look.textContent = s.live
+        ? 'Live. Drag to look around'
+        : s.n
+          ? `Film quality ${Math.min(100, Math.round((s.n / s.max) * 100))}%`
+          : '';
     }
     if ('playing' in s) {
       icon(s.playing);
@@ -359,17 +504,16 @@ export function filmView(root, film, o = {}) {
     try {
       await p.load(f);
       if (o.autoplay && !p.playing) p.play(true);
-      else if (p.playing) {
-        p.stopSound();
-      }
+      else if (p.playing) p.stopSound();
     } catch (e) {
       busy.hidden = false;
       busy.textContent = e.message;
       o.onError?.(e);
     }
   };
-  $('.cf-play').onclick = () => (p.playing ? p.pause() : p.play());
-  cv.onclick = () => (p.playing ? p.pause() : p.play());
+  const flip = () => (p.playing ? p.pause() : p.play());
+  $('.cf-play').onclick = flip;
+  dragLook(cv, p, flip);
   seek.oninput = () => p.seek(+seek.value);
   $('.cf-mute').onclick = () => {
     muted = !muted;
@@ -378,15 +522,18 @@ export function filmView(root, film, o = {}) {
   };
   const ro = new ResizeObserver(() => p.film && p.kick());
   ro.observe(cv);
+  const io = new IntersectionObserver((x) => p.visible(x[x.length - 1].isIntersecting));
+  io.observe(cv);
   set(film);
   return {
     player: p,
     set,
     close() {
       ro.disconnect();
+      io.disconnect();
       p.close();
     },
   };
 }
 export const FILM_CSS =
-  '.cf{position:relative;background:#0c0b0f;color:#fff;border-radius:inherit;overflow:hidden}.cf canvas{display:block;width:100%;max-height:78vh;object-fit:contain;cursor:pointer}.cf-busy{position:absolute;inset:0 0 56px;display:grid;place-items:center;text-align:center;padding:24px;background:#0c0b0fcc;white-space:pre-wrap;overflow:auto}.cf-busy[hidden]{display:none}.cf-bar{display:flex;align-items:center;gap:8px;padding:6px 10px}.cf-bar button{width:44px;height:44px;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;border-radius:50%}.cf-bar button:hover{background:#ffffff1f}.cf-bar button[hidden]{display:none}.cf-seek{flex:1;min-width:0;accent-color:#e2334c;height:44px}.cf-time{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right}';
+  '.cf{position:relative;background:#0c0b0f;color:#fff;border-radius:inherit;overflow:hidden}.cf canvas{display:block;width:100%;max-height:78vh;object-fit:contain;cursor:grab}.cf canvas:active{cursor:grabbing}.cf-busy{position:absolute;inset:0 0 56px;display:grid;place-items:center;text-align:center;padding:24px;background:#0c0b0fcc;white-space:pre-wrap;overflow:auto}.cf-busy[hidden]{display:none}.cf-look{position:absolute;left:12px;top:12px;padding:3px 10px;border-radius:99px;background:#0009;font-size:13px;pointer-events:none}.cf-look:empty{display:none}.cf-bar{display:flex;align-items:center;gap:8px;padding:6px 10px}.cf-bar button{width:44px;height:44px;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;border-radius:50%}.cf-bar button:hover{background:#ffffff1f}.cf-bar button[hidden]{display:none}.cf-seek{flex:1;min-width:0;accent-color:#e2334c;height:44px}.cf-time{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right}';

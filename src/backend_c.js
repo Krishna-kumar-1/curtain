@@ -33,6 +33,7 @@ export function emitC(prog, opt = {}) {
   const swz = new Set();
   let tid = 0;
   const pars = [];
+  const blobs = [];
   const files = prog.ck.files;
   const at = (tok) => {
     if (!tok || !files.has(tok.file)) return '"?"';
@@ -172,6 +173,11 @@ export function emitC(prog, opt = {}) {
         return num(e.v, t);
       case 'str':
         return cstr(e.v);
+      case 'blob': {
+        let i = blobs.findIndex((b) => b.data === e.data);
+        if (i < 0) i = blobs.push({ data: e.data }) - 1;
+        return `(${ty(t)}){(${ty(t.el)}*)(void*)blob_${i}, ${e.data.length}, 0}`;
+      }
       case 'loc':
         return isRef(e.l) ? `(*${lname(e.l)})` : lname(e.l);
       case 'glob':
@@ -462,6 +468,12 @@ export function emitC(prog, opt = {}) {
     '  fflush(stdout); return 0;',
     '}',
   ];
+  // With `opt.saveBlob` the data stays in a file of its own, which compiles much faster.
+  const blobText = blobs.map(({ data }, i) => {
+    const b = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (opt.saveBlob) return `BLOB(blob_${i}, ${JSON.stringify(opt.saveBlob(b))})`;
+    return `static const uint32_t blob_${i}[] = {${[...new Uint32Array(b.buffer, b.byteOffset, b.length >> 2)].map((x) => '0x' + x.toString(16)).join(',')}};`;
+  });
   const td = typeDefs();
   const sw = [...swz].map((k) => {
     const [n, s] = k.split('_');
@@ -471,6 +483,7 @@ export function emitC(prog, opt = {}) {
     `#define CHECKED ${checked ? 1 : 0}`,
     W.code.length ? '#define WIDE 1' : '',
     opt.runtime.core,
+    ...blobText,
     ...td,
     ...sw,
     ...gdecl,

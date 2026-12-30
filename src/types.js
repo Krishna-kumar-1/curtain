@@ -68,10 +68,10 @@ export function show(t) {
         : isTuple(t)
           ? `(${t.args.map(show).join(', ')})`
           : t.name === 'Var'
-          ? 'f32'
-          : t.args.length
-            ? `${t.name}<${t.args.map(show).join(', ')}>`
-            : t.name;
+            ? 'f32'
+            : t.args.length
+              ? `${t.name}<${t.args.map(show).join(', ')}>`
+              : t.name;
     case 'lam':
       return 'function';
     case 'void':

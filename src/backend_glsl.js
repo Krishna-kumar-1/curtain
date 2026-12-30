@@ -39,7 +39,29 @@ const NATIVE = new Set([
   'sign',
 ]);
 
-export function emitGLSL(prog, entry, constVal) {
+export const WORDS_WIDE = 2048;
+// Lists too long for the shader text travel in one texture of 32-bit words. Both shaders share it.
+export class Words {
+  parts = [];
+  size = 0;
+  seen = new Map();
+  add(key, make) {
+    if (!this.seen.has(key)) {
+      const w = make();
+      this.seen.set(key, this.size);
+      this.parts.push(w);
+      this.size += w.length;
+    }
+    return this.seen.get(key);
+  }
+  all() {
+    const out = new Uint32Array(this.size);
+    this.parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
+    return out;
+  }
+}
+
+export function emitGLSL(prog, entry, constVal, words = new Words()) {
   const names = new Map();
   const structs = [];
   let sid = 0;
@@ -109,18 +131,73 @@ export function emitGLSL(prog, entry, constVal) {
   const glob = (g, tok) => {
     if (globs.has(g)) return globs.get(g);
     const n = 'g_' + lname(g);
-    if (g.t === T.str || (g.t.k === 'arr' && heap(g.t.el)))
-      bad(`the GPU can't read \`${g.name}\`, because it is ${show(g.t)}`, tok);
-    const v = constVal(g);
-    const r = { n, len: 0 };
-    globs.set(g, r);
-    if (g.t.k === 'arr') {
-      r.len = v.length;
+    globs.set(g, n);
+    if (heap(g.t)) bad(`the GPU can't read \`${g.name}\` as a whole, because it is ${show(g.t)}`, tok);
+    structs.push(`const ${ty(g.t, tok)} ${n} = ${lit(constVal(g), g.t)};`);
+    return n;
+  };
+  // A list in a constant, also when it sits inside a struct: `TITLE.data`.
+  const lists = new Map();
+  let usesWords = false;
+  const list = (e, tok) => {
+    let path = [],
+      b = e;
+    for (; b.op === 'fld'; b = b.e) path.unshift(b.i);
+    if (b.op !== 'glob' || b.g.mut)
+      bad(
+        'the GPU can only read lists that are constants',
+        tok,
+        'declare the list with `const` at the top level',
+      );
+    const key = b.g.id + ':' + path.join('.');
+    if (lists.has(key)) return lists.get(key);
+    const el = e.t.el;
+    if (heap(el) || el === T.u8 || el.bits === 64)
+      bad(`the GPU can't read a list of ${show(el)}`, tok, 'use f32, i32 or u32 values');
+    const v = path.reduce((x, i) => x[i], constVal(b.g));
+    const r = { len: v.length, at: null };
+    lists.set(key, r);
+    const n = `g_${lname(b.g)}${path.map((i) => '_' + i).join('')}`;
+    const leaf = (t) =>
+      t.vec ? Array(t.vec).fill(T.f32) : t.k === 'struct' ? t.fields.flatMap((f) => leaf(f.t)) : [t];
+    const ls = leaf(el);
+    if (v.length * ls.length <= 48) {
       if (v.length)
         structs.push(
-          `const ${ty(g.t.el, tok)} ${n}[${v.length}] = ${ty(g.t.el, tok)}[${v.length}](${v.map((x) => lit(x, g.t.el)).join(', ')});`,
+          `const ${ty(el, tok)} ${n}[${v.length}] = ${ty(el, tok)}[${v.length}](${[...v].map((x) => lit(x, el)).join(', ')});`,
         );
-    } else structs.push(`const ${ty(g.t, tok)} ${n} = ${lit(v, g.t)};`);
+      r.at = (i) => `${n}[clamp(${i}, 0, ${v.length - 1})]`;
+      return r;
+    }
+    usesWords = true;
+    const off = words.add(key, () => {
+      if (v instanceof Uint32Array) return v;
+      if (v instanceof Float32Array || v instanceof Int32Array)
+        return new Uint32Array(v.buffer, v.byteOffset, v.length);
+      const out = new Uint32Array(v.length * ls.length),
+        f = new Float32Array(out.buffer);
+      let k = 0;
+      const put = (x, t) => {
+        if (t.vec) x.forEach((c) => (f[k++] = c));
+        else if (t.k === 'struct') t.fields.forEach((q, i) => put(x[i], q.t));
+        else if (t.flt) f[k++] = x;
+        else out[k++] = Number(x) >>> 0;
+      };
+      for (const x of v) put(x, el);
+      return out;
+    });
+    let k = 0;
+    const get = (t) => {
+      if (t.vec) return `${GT[t.k]}(${Array.from({ length: t.vec }, () => get(T.f32)).join(', ')})`;
+      if (t.k === 'struct') return `${ty(t, tok)}(${t.fields.map((q) => get(q.t)).join(', ') || '0'})`;
+      const w = `word(i + ${k++})`;
+      return t.flt ? `uintBitsToFloat(${w})` : t === T.u32 ? w : t === T.bool ? `(${w} != 0u)` : `int(${w})`;
+    };
+    const body = get(el);
+    structs.push(
+      `${ty(el, tok)} ${n}(int i) { i = clamp(i, 0, ${v.length - 1}) * ${ls.length} + ${off}; return ${body}; }`,
+    );
+    r.at = (i) => `${n}(${i})`;
     return r;
   };
   const ex = (e, tok) => {
@@ -133,7 +210,7 @@ export function emitGLSL(prog, entry, constVal) {
       case 'loc':
         return lname(e.l);
       case 'glob':
-        return glob(e.g, tok).n;
+        return glob(e.g, tok);
       case 'fld':
         {
           let r = e,
@@ -152,15 +229,8 @@ export function emitGLSL(prog, entry, constVal) {
       case 'comp':
         return `${X(e.e)}.${e.sw.map((i) => 'xyzw'[i]).join('')}`;
       case 'idx': {
-        if (e.a.op !== 'glob')
-          bad(
-            'the GPU can only read lists that are constants',
-            tok,
-            'declare the list with `const` at the top level',
-          );
-        const g = glob(e.a.g, tok);
-        if (!g.len) return zero(t);
-        return `${g.n}[clamp(${X(e.i)}, 0, ${g.len - 1})]`;
+        const l = list(e.a, tok);
+        return l.len ? l.at(X(e.i)) : zero(t);
       }
       case 'mk':
         return `${ty(t, tok)}(${e.args.map((a, i) => (a ? X(a) : zero(t.fields[i].t))).join(', ') || '0'})`;
@@ -201,6 +271,7 @@ export function emitGLSL(prog, entry, constVal) {
         return `${fname(e.f)}(${as})`;
       }
       case 'intr': {
+        if (e.n === 'len') return String(list(e.args[0], tok).len);
         const a = e.args.map(X);
         ty(t, tok);
         if (['sqrt', 'floor', 'ceil', 'trunc', 'abs', 'min', 'max'].includes(e.n) && t !== T.u32)
@@ -210,7 +281,6 @@ export function emitGLSL(prog, entry, constVal) {
         if (e.n === 'splat') return `${GT[t.k]}(${a[0]})`;
         if (e.n === 'bits') return `floatBitsToUint(${a[0]})`;
         if (e.n === 'from_bits') return `uintBitsToFloat(${a[0]})`;
-        if (e.n === 'len' && e.args[0].op === 'glob') return String(glob(e.args[0].g, tok).len);
         return bad(
           `the GPU can't ${{ print: 'print', panic: 'stop the program (`panic`, `assert` or `unwrap`)', str_append: 'build text' }[e.n] || 'do this'}`,
           tok,
@@ -299,17 +369,33 @@ export function emitGLSL(prog, entry, constVal) {
     done.add(f);
   };
   visit(entry, entry.decl?.at);
-  return { code: [...structs, ...out].join('\n'), entry: fname(entry) };
+  const head = usesWords
+    ? [
+        'uniform highp usampler2D uData;',
+        `uint word(int i) { return texelFetch(uData, ivec2(i & ${WORDS_WIDE - 1}, i >> ${Math.log2(WORDS_WIDE)}), 0).r; }`,
+      ]
+    : [];
+  return { code: [...head, ...structs, ...out].join('\n'), entry: fname(entry), usesWords };
 }
 
-export const wrapShader = (g) => `#version 300 es
-precision highp float; precision highp int;
-uniform vec2 uRes; uniform vec2 uOffset; uniform float uTime; uniform int uSample; uniform int uMode; uniform sampler2D uPrev;
-out vec4 color;
-${g.code}
-void main() {
-  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-  vec3 c = ${g.entry}(px, uRes, uTime, uSample, uMode);
-  if (uMode == 1 && uSample > 0) { vec4 p = texelFetch(uPrev, ivec2(gl_FragCoord.xy), 0); c = mix(p.rgb, c, 1.0 / float(uSample + 1)); }
-  color = vec4(c, 1.0);
-}`;
+const HEAD =
+  '#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\nuniform vec2 uRes; uniform float uTime; uniform vec3 uLook;\n';
+// `q` counts pixels from the top left corner, the way the rest of Curtain does.
+const AT = 'vec2 q = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);';
+export const wrapShader = (name, { code, entry }) =>
+  HEAD +
+  {
+    __gpu_fast: `out vec4 color;\n${code}\nvoid main() { ${AT} color = vec4(min(${entry}(q, uRes, uTime, uLook), 60.0), 1.0); }`,
+    // One more sample per pixel, averaged into what earlier samples found: light, surface, colour.
+    __gpu_film:
+      name === '__gpu_film' &&
+      `uniform int uSample; uniform sampler2D uA, uB, uC;
+layout(location = 0) out vec4 oA; layout(location = 1) out vec4 oB; layout(location = 2) out vec4 oC;\n${code}
+void main() { ${AT}
+  ${new RegExp(`(\\w+) ${entry}\\(`).exec(code)[1]} d = ${entry}(q, uRes, uTime, uSample, uLook);
+  ivec2 p = ivec2(gl_FragCoord.xy); float k = 1.0 / float(uSample + 1);
+  vec4 a = vec4(d.f0, d.f1), b = vec4(d.f2, d.f3), c = vec4(d.f4, 1.0);
+  if (any(isnan(a)) || any(isinf(a))) a = vec4(0.0);
+  oA = mix(texelFetch(uA, p, 0), a, k); oB = mix(texelFetch(uB, p, 0), b, k); oC = mix(texelFetch(uC, p, 0), c, k); }`,
+    __gpu_grade: `uniform sampler2D uImage; out vec4 color;\n${code}\nvoid main() { ${AT} color = vec4(${entry}(texture(uImage, gl_FragCoord.xy / uRes).rgb, q, uRes, uTime), 1.0); }`,
+  }[name];

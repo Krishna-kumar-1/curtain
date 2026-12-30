@@ -479,7 +479,8 @@ export function fits(t, want) {
 }
 export function typeText(t) {
   if (t.k === 'arr') return `[${typeText(t.el)}]`;
-  if (t.k === 'fnt') return `fn(${t.ps.map((p) => (p.mut ? 'mut ' : '') + typeText(p)).join(', ')})${t.ret ? ' -> ' + typeText(t.ret) : ''}`;
+  if (t.k === 'fnt')
+    return `fn(${t.ps.map((p) => (p.mut ? 'mut ' : '') + typeText(p)).join(', ')})${t.ret ? ' -> ' + typeText(t.ret) : ''}`;
   if (t.name === 'Option') return typeText(t.args[0]) + '?';
   if (/^Tuple[234]$/.test(t.name)) return `(${t.args.map(typeText).join(', ')})`;
   return t.name + (t.args.length ? `<${t.args.map(typeText).join(', ')}>` : '');

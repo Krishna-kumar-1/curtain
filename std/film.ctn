@@ -1,23 +1,40 @@
 // film: make 3D videos by describing them.
 //
-//   camera(t)    where the camera is at second t        (you write this)
-//   world(p, t)  what is at point p at second t         (you write this)
-//   sky(dir, t)  the light coming from direction dir    (optional)
-//   backdrop(dir, t)  what the camera sees behind everything, if not the sky (optional)
-//   haze(t)      how quickly far things fade            (optional)
-//   sun(t)       the main light                         (optional)
-//   lamp(t)      one glowing light inside the scene     (optional)
-//   sound(t)     the sound wave at second t, -1 to 1    (optional)
+// You write two functions, and any of the optional ones:
+//
+//   camera(t)          where the camera is at second t
+//   world(p, t)        what is at point p at second t
+//
+//   sky(dir, t)        the light coming from direction dir
+//   sun(t)             one strong light far away
+//   lamp(t), lamps(t)  one glowing ball of light, or up to four
+//   mist(p, t)         smoke, fog, clouds or fire at point p
+//   backdrop(dir, t)   what the camera sees behind everything, if not the sky
+//   haze(t)            how quickly far things fade
+//   sound(t)           the sound wave at second t, from -1 to 1
+//   overlay(c, at, t)  drawn on top of the finished picture: titles, credits, logos
 //
 // Shapes are distances: `sphere(p, 1.0)` says how far p is from a ball of radius 1.
+// One unit is about one metre. y points up.
+use render
 
+/// A picture size in pixels. Write it as `1920x1080`.
 struct Size { w: i32, h: i32 }
-struct Film { title: str = "Untitled", size: Size = 1280x720, fps: i32 = 30, length: f32 = 5s, samples: i32 = 32 }
-struct Camera { from: vec3, at: vec3 = vec3(0), lens: f32 = 40deg, focus: f32 = 0, blur: f32 = 0 }
+/// The settings in `film "Name" { ... }`. `glare` is the glow around bright spots, `grain` the fine noise of real film.
+struct Film { title: str = "Untitled", size: Size = 1280x720, fps: i32 = 30, length: f32 = 5s, samples: i32 = 32, exposure: f32 = 1, glare: f32 = 0.06, grain: f32 = 0.012, music: str = "" }
+/// `lens` is the opening angle: 20deg is a long lens, 70deg a wide one. `blur` softens what is not at `focus` (0 means `at`).
+struct Camera { from: vec3, at: vec3 = vec3(0), lens: f32 = 40deg, focus: f32 = 0, blur: f32 = 0, roll: f32 = 0 }
 struct Sun { dir: vec3 = vec3(0.5, 0.8, 0.4), color: vec3 = vec3(2.7, 2.5, 2.2), soft: f32 = 0.03 }
 struct Lamp { at: vec3 = vec3(0), color: vec3 = vec3(0), size: f32 = 0.1 }
-struct Mat { color: vec3 = vec3(0.8), rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0 }
+/// Up to four lamps: `Lamps(Lamp(...), Lamp(...))`.
+struct Lamps { a: Lamp = Lamp(), b: Lamp = Lamp(), c: Lamp = Lamp(), d: Lamp = Lamp() }
+/// How a surface looks. `rough` 0 is a mirror, 1 is chalk. `clear` 1 is see-through, and `bend` says how much it bends
+/// light (water 1.33, glass 1.5, diamond 2.4). `coat` adds a layer of varnish, `fuzz` the soft shine of cloth.
+struct Mat { color: vec3 = vec3(0.8), rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0, clear: f32 = 0, bend: f32 = 1.5, fuzz: f32 = 0 }
+/// A shape and its material: what `world` returns.
 struct Surf { d: f32, mat: Mat = Mat() }
+/// How thick the air is at a point, the colour it scatters, and the light it gives off.
+struct Mist { thick: f32 = 0, color: vec3 = vec3(0.9), glow: vec3 = vec3(0) }
 
 // ---- defaults that your own functions replace ----
 fn sky(dir: vec3, t: f32) -> vec3 = mix(vec3(0.52, 0.58, 0.66), vec3(0.16, 0.31, 0.58), clamp(dir.y * 1.4 + 0.1, 0.0, 1.0))
@@ -25,10 +42,14 @@ fn backdrop(dir: vec3, t: f32) -> vec3 = sky(dir, t)
 fn haze(t: f32) -> f32 = 0.0006
 fn sun(t: f32) -> Sun = Sun()
 fn lamp(t: f32) -> Lamp = Lamp()
+fn lamps(t: f32) -> Lamps = Lamps(lamp(t))
+fn mist(p: vec3, t: f32) -> Mist = Mist()
 fn sound(t: f32) -> f32 = 0.0
+fn overlay(c: vec3, at: vec2, t: f32) -> vec3 = c
 
 // ---- shapes ----
 fn sphere(p: vec3, r: f32) -> f32 = length(p) - r
+/// `size` is half of each side; `round` softens the edges.
 fn box(p: vec3, size: vec3, round: f32 = 0) -> f32 {
   let q = abs(p) - size + round
   length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - round
@@ -39,7 +60,7 @@ fn capsule(p: vec3, a: vec3, b: vec3, r: f32) -> f32 {
   let ba = b - a
   length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)) - r
 }
-// A capsule that is r1 thick at a and r2 thick at b.
+/// A capsule that is r1 thick at a and r2 thick at b.
 fn limb(p: vec3, a: vec3, b: vec3, r1: f32, r2: f32) -> f32 {
   let pa = p - a
   let ba = b - a
@@ -61,23 +82,205 @@ fn ellipsoid(p: vec3, r: vec3) -> f32 {
   if g < 1e-6 { -min_of(r) } else { k * (k - 1.0) / g }
 }
 fn ground(p: vec3, height: f32 = 0) -> f32 = p.y - height
+/// A photo studio's floor that curves up into its back wall, so there is no line behind the subject.
+fn cove(p: vec3, back: f32 = 4, round: f32 = 3) -> f32 = blend(p.y, p.z + back, round)
+/// A flat outline (any 2D distance) given a thickness along z.
+fn extrude(flat: f32, z: f32, half: f32, round: f32 = 0) -> f32 {
+  let w = vec2(flat + round, abs(z) - half + round)
+  min(max(w.x, w.y), 0.0) + length(max(w, vec2(0))) - round
+}
+/// A flat outline spun around the y axis: bottles, cups, vases. Call it with `vec2(length(p.xz), p.y)`.
+fn profile(p: vec3) -> vec2 = vec2(length(p.xz), p.y)
+fn rect(p: vec2, half: vec2, round: f32 = 0) -> f32 {
+  let q = abs(p) - half + round
+  length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - round
+}
+fn circle(p: vec2, r: f32) -> f32 = length(p) - r
+
+// ---- text, pictures and models ----
+/// Text as a shape. Make it once at the top level: `const TITLE = letters("Hello")`. A capital letter is 1 tall.
+struct Letters { w: i32, h: i32, detail: i32, data: [f32] }
+/// A picture. `const WALL = photo("wall.jpg")`, then `WALL.at(uv)`.
+struct Photo { w: i32, h: i32, hdr: bool, data: [u32] }
+/// A 3D model. `const FOX = model("fox.glb")`, then `model3d(p, FOX, size: 2)`.
+struct Model { w: i32, h: i32, d: i32, cell: f32, data: [f32], paint: [u32] }
+
+/// Distance to flat text, centred on 0. Capital letters are 1 tall.
+fn outline(at: vec2, text: Letters) -> f32 {
+  let k = f32(text.detail)
+  let size = vec2(text.w, text.h)
+  let q = at * k + size * 0.5
+  let c = min(max(q, vec2(1.5)), size - 1.5)
+  let u = c - 0.5
+  let i = floor(u + 0.5)
+  let f = u - i
+  let a = 0.5 * (0.5 - f) * (0.5 - f)
+  let b = 0.75 - f * f
+  let d = 0.5 * (0.5 + f) * (0.5 + f)
+  let x = i32(i.x)
+  let y = i32(i.y)
+  let v = a.y * __line(text, x, y - 1, a.x, b.x, d.x) + b.y * __line(text, x, y, a.x, b.x, d.x) + d.y * __line(text, x, y + 1, a.x, b.x, d.x)
+  let out = length(q - c) / k
+  if out > 0.0 { max(out + 0.05, v - out) } else { v }
+}
+fn __line(t: Letters, x: i32, y: i32, a: f32, b: f32, c: f32) -> f32 {
+  let i = clamp(y, 0, t.h - 1) * t.w + x
+  a * t.data[i - 1] + b * t.data[i] + c * t.data[i + 1]
+}
+/// Solid 3D text facing +z. `depth` is its full thickness; `round` softens the edges so they catch the light.
+fn text3d(p: vec3, text: Letters, depth: f32 = 0.25, round: f32 = 0.015) -> f32 {
+  let half = vec2(text.w, text.h) / f32(text.detail) * 0.5
+  let far = box(p, vec3(half.x, half.y, depth * 0.5))
+  if far > 0.3 { return far }
+  extrude(outline(p.xy, text), p.z, depth * 0.5, round)
+}
+/// How much ink covers this spot of the finished picture, for `overlay`. `size` is the height of a capital letter;
+/// the picture itself is 2 tall.
+fn ink(at: vec2, text: Letters, size: f32 = 0.1) -> f32 = smoothstep(0.02, -0.02, outline(at / size, text) - 0.004)
+
+/// The colour of a picture at a spot, where (0, 0) is the top left corner and (1, 1) the bottom right. It repeats beyond that.
+fn at(photo: Photo, uv: vec2) -> vec3 {
+  let q = vec2(uv.x * f32(photo.w), uv.y * f32(photo.h)) - 0.5
+  let i = floor(q)
+  let f = q - i
+  let x = i32(i.x)
+  let y = i32(i.y)
+  mix(mix(__dot(photo, x, y), __dot(photo, x + 1, y), f.x), mix(__dot(photo, x, y + 1), __dot(photo, x + 1, y + 1), f.x), f.y)
+}
+fn __dot(photo: Photo, x: i32, y: i32) -> vec3 {
+  let u = ((x % photo.w) + photo.w) % photo.w
+  let v = ((y % photo.h) + photo.h) % photo.h
+  let c = photo.data[v * photo.w + u]
+  let rgb = vec3(f32(c & 255), f32((c >> 8) & 255), f32((c >> 16) & 255))
+  if photo.hdr { rgb * exp((f32(c >> 24) - 136.0) * 0.693147181) } else { __linear(rgb / 255.0) }
+}
+/// Wrap a picture around the sky. Use a 2:1 panorama, best as `.hdr`, so its lamps light the scene.
+fn panorama(photo: Photo, dir: vec3, turn: f32 = 0) -> vec3 =
+  photo.at(vec2(atan2(dir.z, dir.x) / TAU + 0.5 + turn / TAU, acos(clamp(dir.y, -1.0, 1.0)) / PI))
+
+fn __grid(m: Model, x: i32, y: i32, z: i32) -> f32 = m.data[(clamp(z, 0, m.d - 1) * m.h + clamp(y, 0, m.h - 1)) * m.w + clamp(x, 0, m.w - 1)]
+fn __row(m: Model, x: i32, y: i32, z: i32, a: f32, b: f32, c: f32) -> f32 = a * __grid(m, x - 1, y, z) + b * __grid(m, x, y, z) + c * __grid(m, x + 1, y, z)
+fn __sheet(m: Model, x: i32, y: i32, z: i32, a: vec3, b: vec3, c: vec3) -> f32 =
+  a.y * __row(m, x, y - 1, z, a.x, b.x, c.x) + b.y * __row(m, x, y, z, a.x, b.x, c.x) + c.y * __row(m, x, y + 1, z, a.x, b.x, c.x)
+/// Distance to a model whose longest side is `size`, centred on 0.
+fn solid(p: vec3, m: Model, size: f32 = 1) -> f32 {
+  let dims = vec3(m.w, m.h, m.d)
+  let q = p / (size * m.cell) + dims * 0.5
+  let c = min(max(q, vec3(1.0)), dims - 1.0)
+  let out = length(q - c) * m.cell
+  let u = c - 0.5
+  let i = floor(u)
+  let f = u - i
+  let x = i32(i.x)
+  let y = i32(i.y)
+  let z = i32(i.z)
+  let low = mix(mix(__grid(m, x, y, z), __grid(m, x + 1, y, z), f.x), mix(__grid(m, x, y + 1, z), __grid(m, x + 1, y + 1, z), f.x), f.y)
+  let high = mix(mix(__grid(m, x, y, z + 1), __grid(m, x + 1, y, z + 1), f.x), mix(__grid(m, x, y + 1, z + 1), __grid(m, x + 1, y + 1, z + 1), f.x), f.y)
+  let v = mix(low, high, f.z)
+  if out > 0.0 { return max(out + m.cell, v - out) * size }
+  if abs(v) > m.cell * 1.5 { return v * size }
+  // Close to the surface: a smoother reading, so that light doesn't show the grid.
+  let n = floor(u + 0.5)
+  let g = u - n
+  let a = 0.5 * (0.5 - g) * (0.5 - g)
+  let b = 0.75 - g * g
+  let d = 0.5 * (0.5 + g) * (0.5 + g)
+  let nx = i32(n.x)
+  let ny = i32(n.y)
+  let nz = i32(n.z)
+  (a.z * __sheet(m, nx, ny, nz - 1, a, b, d) + b.z * __sheet(m, nx, ny, nz, a, b, d) + d.z * __sheet(m, nx, ny, nz + 1, a, b, d)) * size
+}
+fn __tint(m: Model, x: i32, y: i32, z: i32) -> vec4 {
+  let c = m.paint[(clamp(z, 0, m.d - 1) * m.h + clamp(y, 0, m.h - 1)) * m.w + clamp(x, 0, m.w - 1)]
+  if c == 0 { vec4(0) } else { vec4(f32(c & 255), f32((c >> 8) & 255), f32((c >> 16) & 255), 255.0) / 255.0 }
+}
+/// The colour a model came with, at a point on its surface.
+fn skin(p: vec3, m: Model, size: f32 = 1) -> vec3 {
+  let u = p / (size * m.cell) + vec3(m.w, m.h, m.d) * 0.5 - 0.5
+  let i = floor(u)
+  let f = u - i
+  let x = i32(i.x)
+  let y = i32(i.y)
+  let z = i32(i.z)
+  let low = mix(mix(__tint(m, x, y, z), __tint(m, x + 1, y, z), f.x), mix(__tint(m, x, y + 1, z), __tint(m, x + 1, y + 1, z), f.x), f.y)
+  let high = mix(mix(__tint(m, x, y, z + 1), __tint(m, x + 1, y, z + 1), f.x), mix(__tint(m, x, y + 1, z + 1), __tint(m, x + 1, y + 1, z + 1), f.x), f.y)
+  let c = mix(low, high, f.z)
+  __linear(c.xyz / max(c.w, 0.001))
+}
+/// A model with its own colours, its longest side `size` long.
+fn model3d(p: vec3, m: Model, size: f32 = 1, rough: f32 = 0.55, metal: f32 = 0) -> Surf {
+  let d = solid(p, m, size)
+  if d > 0.05 * size { return Surf(d) }
+  Surf(d, Mat(skin(p, m, size), rough, metal))
+}
+
+// ---- giving shapes a look ----
+fn paint(d: f32, color: vec3, rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0) -> Surf = Surf(d, Mat(color, rough, metal, glow, coat))
+/// `sphere(p, 1).of(gold())`
+fn of(d: f32, m: Mat) -> Surf = Surf(d, m)
+
+fn gold(rough: f32 = 0.18) -> Mat = Mat(vec3(1.0, 0.71, 0.29), rough, 1.0)
+fn silver(rough: f32 = 0.15) -> Mat = Mat(vec3(0.95, 0.93, 0.88), rough, 1.0)
+fn copper(rough: f32 = 0.22) -> Mat = Mat(vec3(0.95, 0.60, 0.45), rough, 1.0)
+fn chrome() -> Mat = Mat(vec3(0.62, 0.64, 0.66), 0.04, 1.0)
+fn iron(rough: f32 = 0.45) -> Mat = Mat(vec3(0.46, 0.45, 0.44), rough, 1.0)
+/// The colour is what is left of white light after one metre of glass.
+fn glass(color: vec3 = vec3(0.93, 0.98, 0.96), rough: f32 = 0) -> Mat = Mat(color, rough, clear: 1.0, bend: 1.5)
+fn water(color: vec3 = vec3(0.55, 0.82, 0.88)) -> Mat = Mat(color, 0.02, clear: 1.0, bend: 1.33)
+fn diamond() -> Mat = Mat(vec3(0.97, 0.98, 1.0), 0.0, clear: 1.0, bend: 2.4)
+fn plastic(color: vec3, rough: f32 = 0.3) -> Mat = Mat(color, rough)
+fn rubber(color: vec3 = vec3(0.03)) -> Mat = Mat(color, 0.85)
+fn porcelain(color: vec3 = vec3(0.86, 0.86, 0.83)) -> Mat = Mat(color, 0.4, coat: 1.0)
+fn car_paint(color: vec3) -> Mat = Mat(color, 0.35, 0.55, coat: 1.0)
+fn velvet(color: vec3) -> Mat = Mat(color, 0.9, fuzz: 1.0)
+fn cloth(color: vec3) -> Mat = Mat(color, 0.95, fuzz: 0.3)
+fn neon(color: vec3, power: f32 = 6) -> Mat = Mat(color, 0.5, glow: power)
+/// Planks run along x. Give it the point, in metres.
+fn wood(p: vec3, tone: vec3 = vec3(0.36, 0.19, 0.09)) -> Mat {
+  let drift = fbm(vec3(p.x * 0.35, p.y * 1.5, p.z * 1.5), 3) * 5.0
+  let ring = fract((p.z + p.y) * 4.0 + drift)
+  let band = smoothstep(0.0, 0.75, ring) * smoothstep(1.0, 0.85, ring)
+  let pore = fbm(vec3(p.x * 4.0, p.y * 120.0, p.z * 120.0), 3)
+  Mat(mix(tone * 0.6, tone * 1.25, band * 0.55 + pore * 0.6), 0.30 + pore * 0.3, coat: 0.4)
+}
+fn marble(p: vec3, base: vec3 = vec3(0.83, 0.82, 0.79), vein: vec3 = vec3(0.22, 0.22, 0.25)) -> Mat {
+  let w = p + vec3(fbm(p * 1.7, 5), fbm(p * 1.7 + 7.0, 5), fbm(p * 1.7 + 13.0, 5)) * 1.6
+  let a = 1.0 - abs(fbm(w * 1.1, 5) * 2.0 - 0.94) * 2.2
+  let b = 1.0 - abs(fbm(w * 2.6 + 5.0, 4) * 2.0 - 0.94) * 2.2
+  let line = pow(clamp(a, 0.0, 1.0), 9.0) * 0.8 + pow(clamp(b, 0.0, 1.0), 12.0) * 0.35
+  Mat(mix(base * (0.92 + 0.12 * fbm(p * 3.0, 3)), vein, clamp(line, 0.0, 1.0)), 0.16, coat: 0.6)
+}
+fn concrete(p: vec3, tone: vec3 = vec3(0.42, 0.41, 0.39)) -> Mat {
+  let big = fbm(p * 1.4, 4)
+  let fine = fbm(p * 40.0, 3)
+  Mat(tone * (0.65 + big * 0.55 + fine * 0.2), 0.82 - big * 0.2)
+}
+/// Wet stone or asphalt: `wet` 0 is dry, 1 is right after the rain.
+fn asphalt(p: vec3, wet: f32 = 0) -> Mat {
+  let grit = fbm(p * 60.0, 3)
+  let pool = smoothstep(0.62 - wet * 0.35, 0.66 - wet * 0.1, fbm(p * 0.9, 4)) * wet
+  Mat(vec3(0.05, 0.05, 0.055) * (0.6 + grit) * (1.0 - wet * 0.4), mix(mix(0.85, 0.4, wet * 0.7), 0.03, pool), coat: pool)
+}
+fn blend(a: Mat, b: Mat, x: f32) -> Mat = Mat(mix(a.color, b.color, x), mix(a.rough, b.rough, x), mix(a.metal, b.metal, x), mix(a.glow, b.glow, x), mix(a.coat, b.coat, x), mix(a.clear, b.clear, x), mix(a.bend, b.bend, x), mix(a.fuzz, b.fuzz, x))
 
 // ---- combining ----
-fn paint(d: f32, color: vec3, rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0) -> Surf = Surf(d, Mat(color, rough, metal, glow, coat))
 op |(a: Surf, b: Surf) -> Surf = if a.d < b.d { a } else { b }
 op -(a: Surf, hole: f32) -> Surf = Surf(max(a.d, -hole), a.mat)
 op &(a: Surf, keep: f32) -> Surf = Surf(max(a.d, keep), a.mat)
+/// Melt two shapes together over a distance of k.
 fn blend(a: f32, b: f32, k: f32) -> f32 {
   let h = max(k - abs(a - b), 0.0) / k
   min(a, b) - h * h * k * 0.25
 }
 fn blend(a: Surf, b: Surf, k: f32) -> Surf {
   let h = clamp(0.5 + 0.5 * (b.d - a.d) / k, 0.0, 1.0)
-  Surf(blend(a.d, b.d, k), Mat(
-    mix(b.mat.color, a.mat.color, h), mix(b.mat.rough, a.mat.rough, h), mix(b.mat.metal, a.mat.metal, h),
-    mix(b.mat.glow, a.mat.glow, h), mix(b.mat.coat, a.mat.coat, h)))
+  Surf(blend(a.d, b.d, k), blend(b.mat, a.mat, h))
 }
 fn carve(a: f32, hole: f32, k: f32 = 0.05) -> f32 = -blend(-a, hole, k)
+/// Only the outer skin of a shape, `thick` metres of it.
+fn shell(d: f32, thick: f32) -> f32 = abs(d + thick * 0.5) - thick * 0.5
+/// Uneven skin: stone, clay, hammered metal. `size` is how big the bumps are, `depth` how high.
+fn bumpy(d: f32, p: vec3, size: f32, depth: f32) -> f32 = if d > depth * 3.0 { d - depth } else { (d - (fbm(p / size, 3) - 0.45) * depth) * 0.8 }
 
 // ---- moving space ----
 fn spin_x(p: vec3, a: f32) -> vec3 { let q = rotate(p.yz, -a)
@@ -86,12 +289,18 @@ fn spin_y(p: vec3, a: f32) -> vec3 { let q = rotate(p.zx, -a)
   vec3(q.y, p.y, q.x) }
 fn spin_z(p: vec3, a: f32) -> vec3 { let q = rotate(p.xy, -a)
   vec3(q.x, q.y, p.z) }
+/// Repeat space along one axis, `every` metres.
 fn tile(x: f32, every: f32) -> f32 = x - every * floor(x / every + 0.5)
+/// Which copy a point is in after `tile`.
 fn tile_id(x: f32, every: f32) -> f32 = floor(x / every + 0.5)
+/// Like `tile`, but only `count` copies to each side.
+fn tile(x: f32, every: f32, count: f32) -> f32 = x - every * clamp(floor(x / every + 0.5), -count, count)
 fn mirror_x(p: vec3) -> vec3 = vec3(abs(p.x), p.y, p.z)
+/// `count` copies in a circle around the y axis.
 fn ring(p: vec3, count: f32) -> vec3 { let step = TAU / count
   let a = atan2(p.z, p.x)
   spin_y(p, -floor(a / step + 0.5) * step) }
+fn twist(p: vec3, turns: f32) -> vec3 = spin_y(p, p.y * turns * TAU)
 
 // ---- noise ----
 fn rand(p: vec3) -> f32 {
@@ -99,6 +308,7 @@ fn rand(p: vec3) -> f32 {
   f32(h >> 8) * 5.9604645e-8
 }
 fn rand(x: f32) -> f32 = f32(hash(i32(floor(x))) >> 8) * 5.9604645e-8
+/// Smooth random hills between 0 and 1, about one unit wide.
 fn noise(p: vec3) -> f32 {
   let i = floor(p)
   let f = p - i
@@ -107,6 +317,7 @@ fn noise(p: vec3) -> f32 {
   let b = mix(mix(rand(i + vec3(0, 0, 1)), rand(i + vec3(1, 0, 1)), u.x), mix(rand(i + vec3(0, 1, 1)), rand(i + vec3(1, 1, 1)), u.x), u.y)
   mix(a, b, u.z)
 }
+/// Noise with finer and finer detail on top: clouds, mountains, dirt.
 fn fbm(p: vec3, layers: i32 = 4) -> f32 {
   var sum = 0.0
   var amp = 0.5
@@ -116,13 +327,101 @@ fn fbm(p: vec3, layers: i32 = 4) -> f32 {
     amp *= 0.5 }
   sum
 }
+/// Distance to the nearest of many scattered points, 0 to about 1: cells, stones, scales.
+fn cells(p: vec3) -> f32 {
+  let i = floor(p)
+  let f = p - i
+  var best = 9.0
+  for x in -1..2 { for y in -1..2 { for z in -1..2 {
+        let o = vec3(x, y, z)
+        let k = o + vec3(rand(i + o), rand(i + o + 31.0), rand(i + o + 71.0)) - f
+        best = min(best, dot(k, k)) } } }
+  sqrt(best)
+}
 
 // ---- colour ----
-fn rgb(hex: i32) -> vec3 {
-  let c = vec3(f32((hex >> 16) & 255), f32((hex >> 8) & 255), f32(hex & 255)) / 255.0
-  c * c * (c * 0.305306 + 0.682171) + c * 0.012522878
-}
+fn __linear(c: vec3) -> vec3 = c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878)
+/// A web colour such as `rgb(0xff8800)`.
+fn rgb(hex: i32) -> vec3 = __linear(vec3(f32((hex >> 16) & 255), f32((hex >> 8) & 255), f32(hex & 255)) / 255.0)
 fn rainbow(x: f32) -> vec3 = 0.5 + 0.5 * cos(TAU * (vec3(x) + vec3(0.0, 0.33, 0.67)))
+/// The colour of something glowing hot: 1900 is a candle, 3200 a studio lamp, 6500 daylight.
+fn kelvin(k: f32) -> vec3 {
+  let t = clamp(k, 1000.0, 12000.0) / 1000.0
+  let r = if t < 6.6 { 1.0 } else { 1.292936 * pow(t * 10.0 - 60.0, -0.1332047) }
+  let g = if t < 6.6 { 0.39008158 * log(t * 10.0) - 0.63184144 } else { 1.12989086 * pow(t * 10.0 - 60.0, -0.0755148) }
+  let b = if t >= 6.6 { 1.0 } else { if t <= 1.9 { 0.0 } else { 0.54320679 * log(t * 10.0 - 10.0) - 1.19625409 } }
+  __linear(clamp(vec3(r, g, b), 0.0, 1.0))
+}
+
+// ---- skies: use one inside your own `sky` ----
+/// Real daylight for any height of the sun, from noon to sunset.
+fn daylight(dir: vec3, sun: vec3, power: f32 = 1) -> vec3 {
+  let s = normalize(sun)
+  let up = max(dir.y, 0.0)
+  let low = max(s.y, 0.0)
+  let ray = vec3(0.0487, 0.1134, 0.2780)
+  let dust = vec3(0.028)
+  let view = 1.0 / (up + 0.09 * exp(-up * 9.0) + 0.012)
+  let path = 1.0 / (low + 0.06 * exp(-low * 11.0) + 0.012)
+  let c = dot(dir, s)
+  let thin = 0.0597 * (1.0 + c * c)
+  let g = 0.76
+  let near = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5)
+  let gone = exp((ray + dust) * -view)
+  let light = exp((ray + dust * 1.4) * -path) * smoothstep(-0.12, 0.06, s.y)
+  let c1 = (ray * thin + dust * near) / (ray + dust) * (1.0 - gone) * light * 22.0
+  // Light that has bounced around more than once keeps shadows and dusk from going black.
+  let c2 = ray * (1.0 - gone) * light * 0.55 + vec3(0.004, 0.007, 0.016) * smoothstep(-0.3, 0.1, s.y)
+  let floor_ = mix(vec3(0.10, 0.095, 0.085) * (light * low + 0.05) * 6.0, c1 + c2, smoothstep(-0.03, 0.0, dir.y))
+  floor_ * power
+}
+/// The sun that belongs to `daylight`.
+fn sunlight(dir: vec3, power: f32 = 1) -> Sun {
+  let s = normalize(dir)
+  let low = max(s.y, 0.0)
+  let path = 1.0 / (low + 0.06 * exp(-low * 11.0) + 0.012)
+  Sun(s, exp(vec3(0.0487, 0.1134, 0.2780) * -path - 0.04 * path) * 5.2 * smoothstep(-0.02, 0.05, s.y) * power, 0.012)
+}
+/// A photo studio: soft boxes left, right and above, dark elsewhere. Metal and glass look their best here.
+fn studio(dir: vec3, power: f32 = 1) -> vec3 {
+  let base = mix(vec3(0.03, 0.031, 0.035), vec3(0.10, 0.103, 0.11), smoothstep(-0.4, 0.9, dir.y))
+  let key = __soft(dir, normalize(vec3(-0.75, 0.55, 0.45)), 0.42, 0.62) * vec3(1.0, 0.95, 0.88) * 4.2
+  let fill = __soft(dir, normalize(vec3(0.95, 0.25, 0.35)), 0.16, 0.75) * vec3(0.80, 0.90, 1.0) * 2.6
+  let top = __soft(dir, normalize(vec3(0.05, 1.0, -0.15)), 0.55, 0.30) * vec3(1.0, 0.98, 0.96) * 1.7
+  let back = __soft(dir, normalize(vec3(0.35, 0.22, -1.0)), 0.75, 0.07) * vec3(1.0) * 4.0
+  (base + key + fill + top + back) * power
+}
+fn __soft(dir: vec3, at: vec3, wide: f32, tall: f32) -> f32 {
+  let side = normalize(cross(vec3(0.0, 1.0, 0.02), at))
+  let up = cross(at, side)
+  let f = dot(dir, at)
+  if f <= 0.05 { return 0.0 }
+  let x = abs(dot(dir, side) / f)
+  let y = abs(dot(dir, up) / f)
+  smoothstep(wide * 1.08, wide * 0.92, x) * smoothstep(tall * 1.08, tall * 0.92, y)
+}
+/// A clear night with stars.
+fn night(dir: vec3, power: f32 = 1) -> vec3 {
+  let glow = mix(vec3(0.020, 0.026, 0.050), vec3(0.002, 0.004, 0.012), clamp(dir.y * 1.5 + 0.1, 0.0, 1.0))
+  let q = dir * 90.0
+  let cell = floor(q)
+  let to = q - cell - 0.5 - (vec3(rand(cell + 1.0), rand(cell + 2.0), rand(cell + 3.0)) - 0.5) * 0.6
+  let bright = rand(cell + 9.0)
+  let star = if bright > 0.93 { smoothstep(0.22, 0.02, length(to)) * (bright - 0.93) * 14.0 } else { 0.0 }
+  (glow + mix(vec3(1.0, 0.85, 0.7), vec3(0.75, 0.85, 1.0), rand(cell + 4.0)) * star * star * smoothstep(-0.02, 0.15, dir.y)) * power
+}
+/// Clouds in front of any sky colour. `cover` 0 is clear, 1 is overcast.
+fn clouds(behind: vec3, dir: vec3, sun: vec3, t: f32 = 0, cover: f32 = 0.5) -> vec3 {
+  if dir.y < 0.02 { return behind }
+  let p = vec3(dir.x / (dir.y + 0.12), t * 0.015, dir.z / (dir.y + 0.12)) * 1.1
+  let shape = fbm(p + vec3(t * 0.01, 0, 0), 5)
+  let edge = 0.62 - cover * 0.34
+  let thick = smoothstep(edge, edge + 0.22, shape) * smoothstep(0.02, 0.14, dir.y)
+  let lit = fbm(p + normalize(sun) * 0.35 + vec3(t * 0.01, 0, 0), 4)
+  let warm = sunlight(sun).color
+  let c = warm * (0.10 + 0.34 * clamp((shape - lit) * 3.0 + 0.45, 0.0, 1.0)) + behind * 0.45
+  mix(behind, c, thick * 0.94)
+}
 
 // ---- timing ----
 fn ease(x: f32) -> f32 { let u = clamp(x, 0.0, 1.0)
@@ -131,267 +430,51 @@ fn ease_in(x: f32) -> f32 { let u = clamp(x, 0.0, 1.0)
   u * u * u }
 fn ease_out(x: f32) -> f32 { let u = 1.0 - clamp(x, 0.0, 1.0)
   1.0 - u * u * u }
-// 0 before second a, 1 after second b, smooth in between.
+/// 0 before second a, 1 after second b, smooth in between.
 fn during(t: f32, a: f32, b: f32) -> f32 = ease((t - a) / (b - a))
+/// 1 between seconds a and b, fading in and out over `soft` seconds.
+fn shown(t: f32, a: f32, b: f32, soft: f32 = 0.5) -> f32 = during(t, a, a + soft) * (1.0 - during(t, b - soft, b))
 fn bounce(x: f32) -> f32 {
   let u = clamp(x, 0.0, 1.0)
   1.0 - exp(-6.0 * u) * abs(cos(u * 14.0)) * (1.0 - u)
 }
+/// Arrives, overshoots a little and settles.
+fn spring(x: f32) -> f32 = if x <= 0.0 { 0.0 } else { 1.0 - exp(-7.0 * x) * cos(12.0 * x) }
+
+// ---- cameras ----
 fn orbit(at: vec3 = vec3(0), radius: f32 = 6, angle: f32 = 0, height: f32 = 2, lens: f32 = 40deg, blur: f32 = 0) -> Camera =
   Camera(at + vec3(sin(angle) * radius, height, cos(angle) * radius), at, lens, 0, blur)
+/// Move from one camera to another; x goes from 0 to 1.
+fn glide(a: Camera, b: Camera, x: f32) -> Camera { let u = ease(x)
+  Camera(mix(a.from, b.from, u), mix(a.at, b.at, u), mix(a.lens, b.lens, u), mix(a.focus, b.focus, u), mix(a.blur, b.blur, u), mix(a.roll, b.roll, u)) }
+/// The small movements of a camera held by hand.
+fn handheld(c: Camera, t: f32, amount: f32 = 1) -> Camera {
+  let k = length(c.at - c.from) * 0.006 * amount
+  let a = vec3(noise(vec3(t * 0.9, 0, 0)), noise(vec3(t * 0.8, 9, 0)), noise(vec3(t * 0.7, 0, 9))) - 0.5
+  let b = vec3(noise(vec3(t * 1.7, 5, 0)), noise(vec3(t * 1.5, 0, 5)), noise(vec3(t * 1.3, 5, 5))) - 0.5
+  c.with(from: c.from + a * k * 2.0, at: c.at + b * k, roll: c.roll + (noise(vec3(t * 0.6, 3, 3)) - 0.5) * 0.012 * amount)
+}
 
 // ---- sound helpers ----
 fn tone(t: f32, hz: f32) -> f32 = sin(TAU * fract(t * hz))
+/// The pitch of a piano key: 60 is middle C, 69 is A at 440 hz.
 fn note(n: f32) -> f32 = 440.0 * exp((n - 69.0) / 12.0 * 0.69314718)
 fn pluck(t: f32, start: f32, hz: f32, decay: f32 = 4) -> f32 {
   let u = t - start
   if u < 0.0 { return 0.0 }
   (tone(u, hz) + 0.4 * tone(u, hz * 2.0) + 0.15 * tone(u, hz * 3.0)) * exp(-decay * u) * min(u * 200.0, 1.0)
 }
+/// A soft chord-like sound that swells in and dies away.
+fn pad(t: f32, start: f32, hz: f32, long: f32 = 3) -> f32 {
+  let u = t - start
+  if u < 0.0 || u > long { return 0.0 }
+  let w = tone(u, hz) + 0.6 * tone(u, hz * 1.003) + 0.35 * tone(u, hz * 2.001) + 0.2 * tone(u, hz * 2.997)
+  w * 0.4 * smoothstep(0.0, long * 0.3, u) * smoothstep(long, long * 0.6, u)
+}
+/// A deep drum.
+fn boom(t: f32, start: f32) -> f32 {
+  let u = t - start
+  if u < 0.0 { return 0.0 }
+  sin(TAU * (48.0 * u + 7.0 * (1.0 - exp(-28.0 * u)))) * exp(-5.0 * u)
+}
 fn hiss(t: f32) -> f32 = rand(t * 48000.0) * 2.0 - 1.0
-
-// ================= the renderer =================
-const FAR = 80.0
-
-fn __march(o: vec3, d: vec3, t: f32, start: f32) -> f32 {
-  var s = start
-  for _ in 0..140 {
-    let h = world(o + d * s, t).d
-    if abs(h) < 0.0004 * s + 0.0001 { return s }
-    s += h
-    if s > FAR { return -1.0 }
-  }
-  if s < FAR * 0.5 { s } else { -1.0 }
-}
-fn __normal(p: vec3, t: f32, e: f32) -> vec3 {
-  let a = vec3(1, -1, -1)
-  let b = vec3(-1, -1, 1)
-  let c = vec3(-1, 1, -1)
-  let d = vec3(1, 1, 1)
-  normalize(a * world(p + a * e, t).d + b * world(p + b * e, t).d + c * world(p + c * e, t).d + d * world(p + d * e, t).d)
-}
-fn __shadow(p: vec3, d: vec3, t: f32, far: f32, soft: f32) -> f32 {
-  var k = 1.0
-  var s = 0.02
-  for _ in 0..48 {
-    let h = world(p + d * s, t).d
-    if h < 0.0005 { return 0.0 }
-    k = min(k, h / (s * soft))
-    s += clamp(h, 0.02, 0.6)
-    if s > far { break }
-  }
-  let u = clamp(k, 0.0, 1.0)
-  u * u * (3.0 - 2.0 * u)
-}
-fn __open(p: vec3, n: vec3, t: f32) -> f32 {
-  var o = 0.0
-  var w = 1.0
-  for i in 0..4 { let h = 0.03 + 0.14 * f32(i)
-    o += (h - world(p + n * h, t).d) * w
-    w *= 0.7 }
-  clamp(1.0 - 1.5 * o, 0.0, 1.0)
-}
-fn __lobe(n: vec3, h: vec3, rough: f32) -> f32 {
-  let a = max(rough * rough, 0.003)
-  let c = max(dot(n, h), 0.0)
-  let k = c * c * (a * a - 1.0) + 1.0
-  a * a / (3.14159265 * k * k)
-}
-// Direct light from one lamp or sun, diffuse plus highlight.
-fn __lit(m: Mat, n: vec3, v: vec3, l: vec3) -> vec3 {
-  let nl = max(dot(n, l), 0.0)
-  if nl <= 0.0 { return vec3(0) }
-  let h = normalize(l + v)
-  let f0 = mix(vec3(0.04), m.color, m.metal)
-  let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0)
-  let g = 0.25 / max(mix(max(dot(n, v), 0.05) * nl, 1.0, m.rough * m.rough), 0.05)
-  let coat = m.coat * __lobe(n, h, 0.12) * 0.04 * 0.25
-  (m.color * (1.0 - m.metal) * 0.3183 * (1.0 - f) + f * min(__lobe(n, h, m.rough), 60.0) * g + coat) * nl
-}
-fn __haze(c: vec3, d: vec3, s: f32, t: f32) -> vec3 = mix(sky(vec3(d.x, abs(d.y) * 0.3 + 0.02, d.z), t), c, exp(-s * s * haze(t)))
-
-// Fast look: one ray, soft shadows, open-sky light and one mirror bounce.
-fn __shade(o: vec3, d: vec3, s: f32, t: f32) -> vec3 {
-  let p = o + d * s
-  let n = __normal(p, t, 0.0005 * s + 0.0003)
-  let m = world(p, t).mat
-  let l = sun(t)
-  let ld = normalize(l.dir)
-  let open = __open(p, n, t)
-  let q = p + n * (0.002 + 0.0006 * s)
-  var c = m.color * m.glow
-  if dot(n, ld) > 0.0 && max_of(l.color) > 0.0 { c += __lit(m, n, -d, ld) * l.color * __shadow(q, ld, t, 20.0, max(l.soft, 0.01) * 2.0) }
-  let lp = lamp(t)
-  if max_of(lp.color) > 0.0 {
-    let v = lp.at - p
-    let r = length(v)
-    c += __lit(m, n, -d, v / r) * lp.color / max(r * r, 0.01) * __shadow(q, v / r, t, r - lp.size * 1.5, 0.12)
-  }
-  let up = sky(normalize(n + vec3(0, 0.4, 0)), t)
-  c + m.color * (1.0 - m.metal) * up * open * 0.75
-}
-fn __quick(o: vec3, d: vec3, t: f32) -> vec3 {
-  let s = __march(o, d, t, 0.02)
-  if s < 0.0 { return backdrop(d, t) }
-  let p = o + d * s
-  let n = __normal(p, t, 0.0005 * s + 0.0003)
-  let m = world(p, t).mat
-  var c = __shade(o, d, s, t)
-  let f0 = mix(vec3(0.04), m.color, m.metal)
-  let f = f0 + (max(vec3(1.0 - m.rough), f0) - f0) * pow(1.0 - max(-dot(n, d), 0.0), 5.0)
-  let gloss = (1.0 - m.rough) * (1.0 - m.rough)
-  let r = reflect(d, n)
-  let q = p + n * (0.003 + 0.001 * s)
-  if gloss > 0.04 || m.metal > 0.3 || m.coat > 0.1 {
-    let s2 = __march(q, r, t, 0.02)
-    let seen = if s2 < 0.0 { sky(r, t) } else { __shade(q, r, s2, t) }
-    let soft = mix(sky(n, t), seen, mix(gloss, 1.0, 0.35))
-    c += soft * mix(f * mix(gloss, 1.0, m.metal), vec3(1), m.coat * (0.04 + 0.5 * pow(1.0 - max(-dot(n, d), 0.0), 5.0)))
-  } else { c += sky(r, t) * f * 0.25 }
-  __haze(c, d, s, t)
-}
-
-// Film look: follows light as it bounces around, many random paths per pixel.
-fn __rnd(mut s: u32) -> f32 { s = s * 747796405 + 2891336453
-  f32(hash(s) >> 8) * 5.9604645e-8 }
-fn __around(n: vec3, a: f32, z: f32) -> vec3 {
-  let r = sqrt(max(0.0, 1.0 - z * z))
-  let up = if abs(n.y) < 0.99 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }
-  let u = normalize(cross(up, n))
-  let v = cross(n, u)
-  u * (r * cos(a)) + v * (r * sin(a)) + n * z
-}
-fn __clear(p: vec3, d: vec3, t: f32, far: f32) -> f32 { let s = __march(p, d, t, 0.01)
-  if s < 0.0 || s > far { 1.0 } else { 0.0 } }
-fn __path(from: vec3, dir: vec3, t: f32, mut seed: u32) -> vec3 {
-  var o = from
-  var d = dir
-  var c = vec3(0)
-  var w = vec3(1)
-  let l = sun(t)
-  let ld = normalize(l.dir)
-  let lp = lamp(t)
-  var first = 0.0
-  for b in 0..4 {
-    let s = __march(o, d, t, 0.02)
-    if s < 0.0 { c += w * (if b == 0 { backdrop(d, t) } else { sky(d, t) })
-      break }
-    if b == 0 { first = s }
-    let p = o + d * s
-    let n = __normal(p, t, 0.0005 * s + 0.0003)
-    let m = world(p, t).mat
-    c += w * m.color * m.glow
-    let q = p + n * (0.002 + 0.0006 * s)
-    if max_of(l.color) > 0.0 {
-      let a = __rnd(mut seed) * TAU
-      let z = 1.0 - __rnd(mut seed) * l.soft * l.soft * 0.5
-      let sd = __around(ld, a, z)
-      if dot(n, sd) > 0.0 { c += w * __lit(m, n, -d, sd) * l.color * __clear(q, sd, t, FAR) }
-    }
-    if max_of(lp.color) > 0.0 {
-      let a = __rnd(mut seed) * TAU
-      let z = __rnd(mut seed) * 2.0 - 1.0
-      let v = lp.at + __around(vec3(0, 1, 0), a, z) * lp.size - p
-      let r = length(v)
-      if dot(n, v) > 0.0 { c += w * __lit(m, n, -d, v / r) * lp.color / max(r * r, 0.02) * __clear(q, v / r, t, r - lp.size * 1.6) }
-    }
-    // Choose the next direction: a mirror-like bounce or a soft one.
-    let f0 = mix(vec3(0.04), m.color, m.metal)
-    let f = f0 + (1.0 - f0) * pow(1.0 - max(-dot(n, d), 0.0), 5.0) * (1.0 - m.rough * 0.8)
-    let shine = clamp(max_of(f) + m.coat * 0.1, 0.05, 0.95)
-    let u1 = __rnd(mut seed)
-    let u2 = __rnd(mut seed)
-    if __rnd(mut seed) < shine || m.metal > 0.95 {
-      let rough = if m.coat > 0.0 && __rnd(mut seed) < 0.5 { 0.08 } else { m.rough }
-      let a2 = rough * rough * rough * rough
-      let z = sqrt((1.0 - u1) / (1.0 + (a2 - 1.0) * u1))
-      let h = __around(n, u2 * TAU, z)
-      d = reflect(d, h)
-      if dot(d, n) <= 0.0 { break }
-      w = w * f / (if m.metal > 0.95 { 1.0 } else { shine })
-    } else {
-      d = __around(n, u2 * TAU, sqrt(1.0 - u1))
-      w = w * m.color * (1.0 - m.metal) / (1.0 - shine)
-    }
-    o = q
-    if b > 1 { let keep = clamp(max_of(w), 0.05, 1.0)
-      if __rnd(mut seed) > keep { break }
-      w = w / keep }
-  }
-  let safe = min(c, 12.0)
-  if first > 0.0 { __haze(safe, dir, first, t) } else { safe }
-}
-
-fn __ray(px: vec2, res: vec2, c: Camera, lens_a: f32, lens_r: f32) -> vec3 { let uv = (px * 2.0 - res) / res.y * tan(c.lens * 0.5)
-  let f = normalize(c.at - c.from)
-  let r = normalize(cross(f, vec3(0, 1, 0)))
-  let u = cross(r, f)
-  normalize(f + r * uv.x - u * uv.y) }
-fn __grade(c: vec3, px: vec2, res: vec2) -> vec3 {
-  let q = px / res - 0.5
-  let v = c * (1.0 - 0.45 * dot(q, q) * 1.6)
-  let m = (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)
-  pow(clamp(m, 0.0, 1.0), 0.4545)
-}
-// One picture element in linear light. mode 0 is the fast look, mode 1 the film look.
-fn __pixel(px: vec2, res: vec2, t: f32, sample: i32, mode: i32, shutter: f32) -> vec3 {
-  if mode == 0 { let c = camera(t)
-    return __quick(c.from, __ray(px, res, c, 0.0, 0.0), t) }
-  var seed = hash(u32(i32(px.x)) + hash(u32(i32(px.y)) + hash(u32(sample) * 7919 + bits(t))))
-  let time = t + __rnd(mut seed) * shutter
-  let c = camera(time)
-  let d = __ray(px + vec2(__rnd(mut seed) - 0.5, __rnd(mut seed) - 0.5), res, c, 0.0, 0.0)
-  if c.blur <= 0.0 { return __path(c.from, d, time, mut seed) }
-  let f = normalize(c.at - c.from)
-  let dist = if c.focus > 0.0 { c.focus } else { length(c.at - c.from) }
-  let hit = c.from + d * (dist / dot(d, f))
-  let r = normalize(cross(f, vec3(0, 1, 0)))
-  let a = __rnd(mut seed) * TAU
-  let k = sqrt(__rnd(mut seed)) * c.blur
-  let o = c.from + r * (cos(a) * k) + cross(r, f) * (sin(a) * k)
-  __path(o, normalize(hit - o), time, mut seed)
-}
-fn __gpu(px: vec2, res: vec2, t: f32, sample: i32, mode: i32) -> vec3 = __pixel(px, res, t, sample, mode, 0.5 / f32(FILM.fps))
-fn __gpu_grade(c: vec3, px: vec2, res: vec2) -> vec3 = __grade(c, px, res)
-
-// ---- pictures and sound for files ----
-fn __frame(size: Size, t: f32, samples: i32, mode: i32, shutter: f32) -> [u8] {
-  let w = size.w
-  let res = vec2(size.w, size.h)
-  let side = if mode == 0 { max(1, i32(sqrt(f32(samples)) + 0.5)) } else { 1 }
-  let count = if mode == 0 { side * side } else { samples }
-  let img = par_map(size.w * size.h, |i| {
-    let at = vec2(f32(i % w), f32(i / w))
-    var c = vec3(0)
-    for k in 0..count {
-      let px = if mode == 0 { at + (vec2(f32(k % side), f32(k / side)) + 0.5) / f32(side) } else { at + 0.5 }
-      c += __pixel(px, res, t, k, mode, shutter)
-    }
-    __grade(c / f32(count), at, res)
-  })
-  var out: [u8] = []
-  out.reserve(img.len() * 3)
-  for i, c in img {
-    let n = f32(hash(i) >> 24) / 256.0
-    out.push(u8(c.x * 255.0 + n))
-    out.push(u8(c.y * 255.0 + n))
-    out.push(u8(c.z * 255.0 + n))
-  }
-  out
-}
-fn __film_info() { print("film {FILM.size.w} {FILM.size.h} {FILM.fps} {FILM.length} {FILM.samples} {FILM.title}") }
-// args: width height fps samples mode first last
-fn __film_frames() {
-  let a = args().map(|x| parse_int(x) ?? 0)
-  for f in a[5]..a[6] { write_out(__frame(Size(a[0], a[1]), f32(f) / f32(a[2]), a[3], a[4], 0.5 / f32(a[2]))) }
-}
-fn __film_sound() {
-  let n = i32(FILM.length * 48000.0)
-  let wave = par_map(n, |i| sound(f32(i) / 48000.0))
-  var out: [u8] = []
-  out.reserve(n * 2)
-  for v in wave { let s = i32(clamp(v, -1.0, 1.0) * 32767.0)
-    out.push(u8(s & 255))
-    out.push(u8((s >> 8) & 255)) }
-  write_out(out)
-}

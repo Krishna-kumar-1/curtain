@@ -154,16 +154,34 @@ export function wide(prog, f, W) {
           );
           return n;
         }
-        case 'fld':
+        case 'fld': {
+          // A number inside a big constant: read just that number, for all items at once.
+          let path = '',
+            base = e;
+          for (; base.op === 'fld'; base = base.e) path = `.f${base.i}${path}`;
+          if (base.op === 'glob' && heap(base.t)) {
+            const g = `g_${L(base.g)}${path}`;
+            const n = fresh('g');
+            out.push(`${wt(t)} ${n};`);
+            leaves(t).forEach((l) =>
+              out.push(`${n}${l.p} = ${VT[l.t.k]}_set(${l.t === T.bool ? `${g}${l.p} ? -1 : 0` : g + l.p});`),
+            );
+            return n;
+          }
           return `${ex(e.e)}.f${e.i}`;
+        }
         case 'comp': {
           const v = e.e.op === 'loc' || e.e.op === 'fld' ? ex(e.e) : tmp(e.e.t, ex(e.e));
           if (e.sw.length === 1) return `${v}.${XYZW[e.sw[0]]}`;
           return `(${wt(t)}){${e.sw.map((i) => `${v}.${XYZW[i]}`).join(', ')}}`;
         }
         case 'idx': {
-          const a = ex(e.a);
-          if (e.a.op !== 'loc' && e.a.op !== 'glob') no('it reads a list inside a list');
+          let path = '',
+            base = e.a;
+          for (; base.op === 'fld'; base = base.e) path = `.f${base.i}${path}`;
+          if (path && base.op !== 'glob') no('it reads a list inside a list');
+          const a = path ? `g_${L(base.g)}${path}` : ex(e.a);
+          if (base.op !== 'loc' && base.op !== 'glob') no('it reads a list inside a list');
           if (e.a.t === T.str || !leaves(t)) no('it reads text');
           const i = tmp(T.i32, ex(e.i));
           if (!e.safe) out.push(`lane_check(m, ${i}, ${a}.len, ${W.at(e.tok)});`);

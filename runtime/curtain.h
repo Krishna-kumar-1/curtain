@@ -36,6 +36,23 @@ typedef struct {
 typedef struct {
   float x, y, z, w;
 } vec4;
+// Data that sits in a file next to this one and becomes part of the program.
+#if defined(__APPLE__)
+#define BLOB(name, file)                                                                        \
+  __asm__(".const_data\n.globl _" #name "\n.balign 16\n_" #name ":\n.incbin \"" file          \
+          "\"\n.text\n");                                                                       \
+  extern const uint32_t name[];
+#elif defined(_WIN32)
+#define BLOB(name, file)                                                                        \
+  __asm__(".section .rdata,\"dr\"\n.globl " #name "\n.balign 16\n" #name ":\n.incbin \"" file \
+          "\"\n.text\n");                                                                       \
+  extern const uint32_t name[];
+#else
+#define BLOB(name, file)                                                                        \
+  __asm__(".section .rodata\n.globl " #name "\n.balign 16\n" #name ":\n.incbin \"" file       \
+          "\"\n.text\n");                                                                       \
+  extern const uint32_t name[];
+#endif
 #define S(lit, n) ((str){(uint8_t *)(lit), (n), 0})
 
 #if CHECKED

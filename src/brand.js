@@ -5,5 +5,5 @@ export const BRAND = {
   ext: '.ctn',
   oldExt: '.curtain',
   pkg: 'curtain-lang',
-  version: '0.1.0',
+  version: '0.2.0',
 };

@@ -93,10 +93,10 @@ export function host(io, locs, getMem) {
     // 0: seconds on a steady clock, 1: seconds since 1970, 2: minutes east of UTC
     now: (k) =>
       k === 1
-        ? io.unix?.() ?? Date.now() / 1000
+        ? (io.unix?.() ?? Date.now() / 1000)
         : k === 2
-          ? io.zone?.() ?? -new Date().getTimezoneOffset()
-          : io.now?.() ?? performance.now() / 1000,
+          ? (io.zone?.() ?? -new Date().getTimezoneOffset())
+          : (io.now?.() ?? performance.now() / 1000),
     m1: (f, x) => M1[f](x),
     m2: (f, x, y) => M2[f](x, y),
     str2f: (p, n) => {

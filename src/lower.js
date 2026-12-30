@@ -190,9 +190,10 @@ export class Ctx {
         tok,
         l.param
           ? {
-              hint: this.f.name === 'lambda'
-                ? `write \`|mut ${l.name}|\` if this function may change it`
-                : `declare it as \`mut ${l.name}: ${show(l.t)}\` if the caller should see the change, or copy it: \`var my_${l.name} = ${l.name}\``,
+              hint:
+                this.f.name === 'lambda'
+                  ? `write \`|mut ${l.name}|\` if this function may change it`
+                  : `declare it as \`mut ${l.name}: ${show(l.t)}\` if the caller should see the change, or copy it: \`var my_${l.name} = ${l.name}\``,
             }
           : {
               hint: `declare it with \`var ${l.name} = ...\``,
@@ -471,6 +472,13 @@ export class Ctx {
     return e;
   }
   ifx(a, want, exp) {
+    if (a.c.k === 'call' && a.c.f.name === '__has') {
+      const on = this.ex(a.c).v;
+      const b = on ? a.a : a.b;
+      return b
+        ? this.choose([{ body: () => this.blockVal(b, want, exp), tok: b.tok }], want, exp, a.tok)
+        : null;
+    }
     const arms = [
       {
         c: () => this.cond(a.c),
@@ -892,7 +900,14 @@ export class Ctx {
           const k = this.local('k', T.i32);
           const l = this.local(s.v.v, t, { at: s.v });
           l.loopVar = true;
-          const at = { op: 'bin', o: '*', a: this.cast({ ...this.loc(k), stable: true }, t), b: by, t, fx: 0 };
+          const at = {
+            op: 'bin',
+            o: '*',
+            a: this.cast({ ...this.loc(k), stable: true }, t),
+            b: by,
+            t,
+            fx: 0,
+          };
           const r = body(() => {
             this.let_(l, { op: 'bin', o: '+', a, b: at, t, fx: 0, tok: s.tok });
             this.bind(s.v.v, { k: 'loc', l });
@@ -1504,7 +1519,8 @@ export class Ctx {
       return { op: 'cmp', o, a: this.order(a, b, tok), b: K(0n, T.i32), t: T.bool, fx: fxOf(a, b) };
     if (!a.t.num)
       throw this.err('E102', `can't order ${show(a.t)} with \`${o}\``, tok, {
-        hint: a.t.k === 'struct' ? 'compare one of its fields, or sort with `sort_key(|x| x.field)`' : undefined,
+        hint:
+          a.t.k === 'struct' ? 'compare one of its fields, or sort with `sort_key(|x| x.field)`' : undefined,
       });
     return { op: 'cmp', o, a, b, t: T.bool, fx: fxOf(a, b) };
   }
@@ -1806,7 +1822,8 @@ export class Ctx {
     const pe = !cmp && exp && (exp.num || exp.name === 'Var') ? exp : undefined;
     const [l, r] = this.seq([
       (p) => this.ex(a.a, a.a.k === 'bin' ? pe : undefined),
-      ([p]) => this.ex(a.b, cmp && (p.t.k === 'struct' || p.t.k === 'arr') ? p.t : a.b.k === 'bin' ? pe : undefined),
+      ([p]) =>
+        this.ex(a.b, cmp && (p.t.k === 'struct' || p.t.k === 'arr') ? p.t : a.b.k === 'bin' ? pe : undefined),
     ]);
     if (!l || !r || l.t === T.void || r.t === T.void)
       throw this.err('E052', "one side doesn't give a value", tok);
@@ -1948,7 +1965,8 @@ export class Ctx {
   hope(ast, exp) {
     if (!exp || exp.lit || ast.k !== 'call' || ast.f.k !== 'name') return undefined;
     this.ck.auto(ast.f.name);
-    const n = BUILTINS[ast.f.name]?.gives || this.ck.fns.get(ast.f.name)?.find((d) => d.tps.length)?.ret?.name;
+    const n =
+      BUILTINS[ast.f.name]?.gives || this.ck.fns.get(ast.f.name)?.find((d) => d.tps.length)?.ret?.name;
     return n === 'Option' || n === 'Result' ? this.ck.inst(this.ck.types.get(n), [exp]) : undefined;
   }
   // Does this call leave its result type open, like `from_json(text)`?
@@ -2037,7 +2055,8 @@ export class Ctx {
                 fix: { ...fix(x.e.tok, 'mut '), end: x.e.tok.pos },
               });
             const p = this.mutPlace(x.e);
-            if (p.t !== ps[i]) throw this.err('E101', `expected ${show(ps[i])}, but this is ${show(p.t)}`, x.e.tok);
+            if (p.t !== ps[i])
+              throw this.err('E101', `expected ${show(ps[i])}, but this is ${show(p.t)}`, x.e.tok);
             return { ...p, mutArg: true };
           }),
         );
@@ -2114,7 +2133,9 @@ export class Ctx {
         'E063',
         `${show(t)} has no field \`${x.name}\``,
         x.at,
-        s ? { hint: `did you mean \`${s}\`?`, fix: fix(x.at, s) } : { hint: `its fields are: ${names.join(', ')}` },
+        s
+          ? { hint: `did you mean \`${s}\`?`, fix: fix(x.at, s) }
+          : { hint: `its fields are: ${names.join(', ')}` },
       );
     });
     const es = this.seq(
@@ -2385,7 +2406,8 @@ export class Ctx {
     // arguments say about its type names helps the later ones: `m.set(key, [])` just works.
     const known = { tv: new Map(), tps: one?.d.tps || [], ad: this.ad && one && !isRaw(one.d) };
     const learn = (k, e) => {
-      if (one && one.d.tps.length && e.t && !e.lazy) this.ck.unify(one.d.params[one.m[k]].type, e.t, known, one.d);
+      if (one && one.d.tps.length && e.t && !e.lazy)
+        this.ck.unify(one.d.params[one.m[k]].type, e.t, known, one.d);
       return e;
     };
     const es = this.seq(
@@ -2417,7 +2439,13 @@ export class Ctx {
           for (const v of via) {
             const pt = v.d.params[v.m[k]].type;
             const env = { tv: new Map(), tps: v.d.tps };
-            if (!w && pt.name === n && v.d.ret && this.ck.unify(v.d.ret, exp, env, v.d) >= 0 && !freeVar(pt, env))
+            if (
+              !w &&
+              pt.name === n &&
+              v.d.ret &&
+              this.ck.unify(v.d.ret, exp, env, v.d) >= 0 &&
+              !freeVar(pt, env)
+            )
               w = this.ck.resolve(pt, env, v.d);
           }
         }
