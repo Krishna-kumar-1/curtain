@@ -44,6 +44,7 @@ export function finish(ck, roots, tests, every = []) {
     for (const g of f.calls) visit(g); for (const g of f.globs) { if (!globals.has(g)) { globals.set(g, g); visit(g.init); } }
     order.push(f);
   };
+  const visitNew = (f) => { f.moved = true; visit(f); }; visitNew.reset = () => { seen = new Set(); globals = new Map(); }; visitNew.roots = new Set(roots);
   // Look at every function for mistakes first, then keep only what the program can reach.
   every.forEach(visit); roots.forEach(visit);
   // Side effects spread to callers.
@@ -51,6 +52,7 @@ export function finish(ck, roots, tests, every = []) {
   for (const f of order) for (const p of f.pars || []) if (p.f.io) ck.errors.push(new Diag('E069', 'the function given to `par_map` can\'t print, read files or use `grad`', p.tok, { hint: 'many items run at the same time, so the order would be random; return values and print them afterwards' }));
   if (ck.errors.length) return null;
   if (every.length) { const io = new Set(order.filter((f) => f.io)); seen = new Set(); order = []; globals = new Map(); roots.forEach(visit); order.forEach((f) => { f.io = io.has(f); }); }
+  slices(ck, order, visitNew);
   // Constants in dependency order.
   const gs = []; const done = new Set();
   const deep = (f, acc, st) => { if (st.has(f)) return; st.add(f); for (const g of f.globs || []) acc.add(g); for (const c of f.calls || []) deep(c, acc, st); };
@@ -60,9 +62,36 @@ export function finish(ck, roots, tests, every = []) {
   return { fns: order, globals: gs, roots, tests, ck };
 }
 
+// `world(p, t).d` needs only the distance. Make a version of the function that
+// returns just that field, so the work for colour and texture disappears.
+function slices(ck, order, add) {
+  const made = new Map(); const pure = (f) => !f.io && !f.params.some((p) => p.mode === 'mut' || heap(p.t)) && !heap(f.ret);
+  const part = (e, i) => {
+    if (e.op === 'mk') return e.args[i] ? fixE(e.args[i]) : { op: 'const', v: 0, t: e.t.fields[i].t, fx: 0 };
+    if (e.op === 'call' && pure(e.f) && e.f.body) return { ...e, f: slice(e.f, i), args: e.args.map(fixE), t: e.t.fields[i].t, own: false };
+    return { op: 'fld', e: fixE(e), i, t: e.t.fields[i].t, fx: e.fx };
+  };
+  const fixE = (e) => {
+    if (e.op === 'fld' && e.e.op === 'call' && pure(e.e.f)) return part(e.e, e.i);
+    switch (e.op) { case 'fld': case 'comp': case 'cast': case 'neg': case 'not': { const x = fixE(e.e); return x === e.e ? e : { ...e, e: x }; } case 'bin': case 'cmp': case 'and': case 'or': return { ...e, a: fixE(e.a), b: fixE(e.b) }; case 'sel': return { ...e, c: fixE(e.c), a: fixE(e.a), b: fixE(e.b) }; case 'call': case 'vec': case 'mk': return { ...e, args: e.args.map((x) => x && fixE(x)) }; case 'intr': return e.t.k === 'void' ? e : { ...e, args: e.args.map(fixE) }; default: return e; }
+  };
+  const fixB = (b, ret) => b.map((s) => { switch (s.op) { case 'let': case 'ex': return { ...s, e: fixE(s.e) }; case 'set': return { ...s, e: fixE(s.e) }; case 'if': return { ...s, c: fixE(s.c), a: fixB(s.a, ret), b: s.b && fixB(s.b, ret) }; case 'loop': case 'blk': return { ...s, body: fixB(s.body, ret) }; case 'for': return { ...s, a: fixE(s.a), b: fixE(s.b), body: fixB(s.body, ret) }; case 'ret': return s.e ? { ...s, e: ret == null ? fixE(s.e) : part(s.e, ret) } : s; default: return s; } });
+  const slice = (f, i) => { const k = f.id + '#' + i; if (made.has(k)) return made.get(k); const n = { ...f, id: ++ck.ids, ret: f.ret.fields[i].t, slice: true }; made.set(k, n); n.body = fixB(f.body, i); return n; };
+  for (const f of order.slice()) if (f.body && !f.slice) f.body = fixB(f.body, null);
+  const old = order.slice(); order.length = 0; add.reset(); old.filter((f) => add.roots.has(f)).forEach(add);
+}
+
 // Every type that needs a clone/drop helper, for the backends.
 export function heapTypes(prog) {
   const out = new Set(); const add = (t) => { if (!t || !heap(t) || out.has(t)) return; if (t.el) add(t.el); if (t.fields) t.fields.forEach((f) => add(f.t)); out.add(t); };
   for (const f of prog.fns) { f.locals.forEach((l) => add(l.t)); add(f.ret); }
   return [...out];
+}
+
+// What a C compiler can't easily see by itself: small loop-free functions should
+// be inlined, and functions without effects can be dropped when unused.
+export function hints(f) {
+  if (f.hints) return f.hints; f.hints = { inline: false, pure: false }; let loop = false, size = 0, effect = f.io || f.ret.k === 'void' || heap(f.ret) || f.params.some((p) => p.mode === 'mut' || heap(p.t));
+  walkS(f.body, (s) => { size++; if (s.op === 'loop' || s.op === 'for') loop = true; if (s.op === 'drop' || s.op === 'dropp') effect = true; }, (e) => { size++; if (e.op === 'call' && !hints(e.f).pure) effect = true; if ((e.op === 'idx' && !e.safe) || (e.op === 'bin' && e.t.int && '/%'.includes(e.o) && e.b.op !== 'const') || e.op === 'intr' && (e.t.k === 'void' || e.n === 'pop') || e.op === 'parmap' || e.op === 'list' || e.op === 'clone') effect = true; });
+  return (f.hints = { inline: !loop && size < 400, pure: !effect });
 }

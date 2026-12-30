@@ -3,6 +3,7 @@ import { T, heap } from './types.js';
 import { Diag, lineCol } from './diag.js';
 import { RUNTIME } from './runtime.h.js';
 import { wide } from './backend_simd.js';
+import { hints } from './passes.js';
 
 const CT = { bool: 'bool', i32: 'int32_t', i64: 'int64_t', u8: 'uint8_t', u32: 'uint32_t', u64: 'uint64_t', f32: 'float', f64: 'double', vec2: 'vec2', vec3: 'vec3', vec4: 'vec4', str: 'str', void: 'void', never: 'void' };
 const OPN = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '%': 'rem' };
@@ -159,7 +160,7 @@ export function emitC(prog, opt = {}) {
   const protos = [];
   const sig = (f) => `${ty(f.ret)} ${fnName(f)}(${f.params.map((p) => `${ty(p.t)}${p.mode === 'mut' ? '*' : ''} ${lname(p)}`).join(', ') || 'void'})`;
   for (const f of prog.fns) {
-    protos.push(`static ${f.big ? '' : 'inline '}${sig(f)} __attribute__((unused));`); out.push(`static ${sig(f)} {`);
+    const h = checked ? {} : hints(f); protos.push(`static inline ${sig(f)} __attribute__((unused${h.pure ? ', pure' : ''}${h.inline && f.decl?.std ? ', always_inline' : ''}));`); out.push(`static ${sig(f)} {`);
     if (checked && f.decl && !f.decl.std && !f.isConst) out.push(`  FRAME(${JSON.stringify(f.name)});`);
     const ps = new Set(f.params); for (const l of f.locals) if (!ps.has(l) && l.t !== T.void && l.t !== T.never && l.t !== T.err) out.push(`  ${ty(l.t)} ${lname(l)}${heap(l.t) ? ' = {0}' : ''};`);
     st(f.body, 1); if (f.ret !== T.void && f.ret !== T.never) out.push('  __builtin_unreachable();'); out.push('}');

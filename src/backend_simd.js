@@ -4,7 +4,7 @@
 // Code that can't run this way throws, and the caller falls back to one item at a time.
 import { T, heap } from './types.js';
 import { Diag } from './diag.js';
-import { walkE, walkS } from './passes.js';
+import { walkE, walkS, hints } from './passes.js';
 
 const no = (why) => { throw new Diag('W100', `runs one item at a time: ${why}`); };
 const VT = { f32: 'vf', i32: 'vi', u32: 'vu', bool: 'vi' };
@@ -157,7 +157,7 @@ export function wide(prog, f, W) {
     const pset = new Set(f.params); for (const l of f.locals) if (!pset.has(l) && l.t !== T.void && l.t !== T.never) out.push(`${isArr(l.t) ? no('it builds a list') : wt(l.t)} ${L(l)};`);
     if (!simple && rt !== 'void') { out.push(`${rt} ret;`); leaves(f.ret).forEach((l) => out.push(`ret${l.p} = ${VT[l.t.k]}_set(0);`)); }
     st(f.body, true); if (!simple && rt !== 'void') out.push('return ret;');
-    W.code.push(`static inline ${rt} ${name}(${['vi m', ...ps].join(', ')}) {\n  ${out.join('\n  ')}\n}`);
+    const h = hints(f); W.code.push(`static inline ${h.inline ? '__attribute__((always_inline)) ' : ''}${h.pure ? '__attribute__((pure)) ' : ''}${rt} ${name}(${['vi m', ...ps].join(', ')}) {\n  ${out.join('\n  ')}\n}`);
     return { name };
   };
   const g = visit(f);
