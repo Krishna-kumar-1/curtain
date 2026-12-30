@@ -381,12 +381,20 @@ class Parser {
       const el = this.type();
       this.close(']', o);
       r = { k: 'arr', el, tok: t };
+    } else if (this.is('(')) {
+      const o = this.open('(');
+      const ts = [this.type()];
+      while (this.acc(',')) ts.push(this.type());
+      this.close(')', o);
+      r = ts.length === 1 ? ts[0] : this.tuple(ts, t);
     } else if (this.is('fn')) {
       this.i++;
       const o = this.open('(');
       const ps = [];
       while (!this.is(')')) {
-        ps.push(this.type());
+        const mut = !!this.acc('mut');
+        const p = this.type();
+        ps.push(mut ? { ...p, mut } : p);
         if (!this.acc(',')) break;
       }
       this.close(')', o);
@@ -411,8 +419,29 @@ class Parser {
       }
       r = { k: 'tn', name: n.v, args, tok: n };
     }
-    while (!this.t.nl && this.acc('?')) r = { k: 'tn', name: 'Option', args: [r], tok: t };
+    while (!this.t.nl && (this.is('?') || this.is('??'))) {
+      if (this.acc('??')) r = { k: 'tn', name: 'Option', args: [r], tok: t };
+      else this.i++;
+      r = { k: 'tn', name: 'Option', args: [r], tok: t };
+    }
     return r;
+  }
+
+  tuple(args, tok) {
+    if (args.length > 4)
+      this.err(`this groups ${args.length} values, but the most is 4`, tok, {
+        hint: 'make a `struct` with named fields; it is easier to read too',
+      });
+    return { k: 'tn', name: 'Tuple' + args.length, args, tok };
+  }
+  // `a` or `(a, b)` after let, var and for
+  names(what) {
+    if (!this.is('(')) return { one: this.id(what) };
+    const o = this.open('(');
+    const many = [this.id(what)];
+    while (this.acc(',')) many.push(this.id(what));
+    this.close(')', o);
+    return { many, at: { file: this.file, pos: o.pos, end: this.prev.end } };
   }
 
   // ---- statements ----
@@ -462,7 +491,13 @@ class Parser {
             this.err('Curtain uses `var` for things that change', this.t, {
               hint: 'write `var x = ...` instead of `let mut x = ...`',
             });
-          const n = this.id('a name');
+          const { one: n, many, at } = this.names('a name');
+          if (many) {
+            this.want('=', 'after the names');
+            const e = this.expr();
+            this.endStmt();
+            return { k: 'lets', mut: t.v === 'var', names: many, at, e, tok: t };
+          }
           const type = this.acc(':') ? this.type() : null;
           this.want('=', `after \`${n.v}\``, `every variable starts with a value: \`${t.v} ${n.v} = 0\``);
           const e = this.expr();
@@ -477,19 +512,36 @@ class Parser {
         }
         case 'for': {
           this.i++;
-          const a = this.id('a loop variable');
-          const b = this.acc(',') ? this.id('a loop variable') : null;
+          const a = this.names('a loop variable');
+          const b = !a.many && this.acc(',') ? this.names('a loop variable') : null;
+          const last = b || a;
           this.want('in', 'after the loop variable', 'write `for i in 0..10 { ... }`');
           const e = this.expr();
           let hi = null,
+            by = null,
             incl = false;
           if (this.is('..') || this.is('..=')) {
             incl = this.t.v === '..=';
             this.i++;
             hi = this.expr();
+            if (this.t.k === 'id' && this.t.v === 'step') {
+              this.i++;
+              by = this.expr();
+            }
           }
           const body = this.block('to start the loop body');
-          return { k: 'for', idx: b ? a : null, v: b || a, e, hi, incl, body, tok: t };
+          return {
+            k: 'for',
+            idx: b ? a.one : null,
+            v: last.one || last.at,
+            many: last.many,
+            e,
+            hi,
+            by,
+            incl,
+            body,
+            tok: t,
+          };
         }
         case 'return': {
           this.i++;
@@ -582,8 +634,17 @@ class Parser {
     for (;;) {
       const t = this.t;
       const span = () => ({ file: this.file, pos: e.tok.pos, end: this.prev.end });
-      if (this.is('.')) {
+      if (t.k === 'float' && !t.nl && this.src[t.pos] === '.' && t.pos === this.prev.end) {
         this.i++;
+        e = { k: 'field', e, name: this.src.slice(t.pos + 1, t.end), at: t, tok: span() };
+      } else if (this.is('.')) {
+        this.i++;
+        if (this.t.k === 'int' && this.t.pos === this.prev.end) {
+          const n = this.t;
+          this.i++;
+          e = { k: 'field', e, name: String(n.v), at: n, tok: span() };
+          continue;
+        }
         const n = this.t.k === 'kw' ? (this.i++, this.prev) : this.id('a field or function name');
         if (this.is('(') && !this.t.nl) {
           const args = this.args();
@@ -680,6 +741,14 @@ class Parser {
         if (t.v === '(') {
           const o = this.open('(');
           const e = this.expr();
+          if (this.is(',')) {
+            const args = [{ e }];
+            while (this.acc(',') && !this.is(')')) args.push({ e: this.expr() });
+            this.close(')', o);
+            const tok = { file: this.file, pos: t.pos, end: this.prev.end };
+            this.tuple(args, tok);
+            return { k: 'call', f: { k: 'name', name: 'Tuple' + args.length, tok }, args, tok };
+          }
           this.close(')', o);
           return { ...e, tok: { file: this.file, pos: t.pos, end: this.prev.end }, paren: true };
         }
@@ -698,8 +767,9 @@ class Parser {
           this.i++;
           if (t.v === '|') {
             while (!this.is('|')) {
+              const mut = !!this.acc('mut');
               const n = this.id('a parameter name');
-              ps.push({ name: n.v, at: n, type: this.acc(':') ? this.type() : null });
+              ps.push({ name: n.v, at: n, mut, type: this.acc(':') ? this.type() : null });
               if (!this.acc(',')) break;
             }
             this.want('|', 'after the lambda parameters');

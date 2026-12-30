@@ -7,6 +7,14 @@ import { T, PRIMS, vecT, arr, newStruct, findType, lamType, heap, show, resetTyp
 import { Ctx } from './lower.js';
 import { finish } from './passes.js';
 
+const AUTO = Object.create(null);
+for (const [m, names] of Object.entries({
+  json: ['to_json', 'from_json', 'Json'],
+  time: ['Date', 'today', 'date_of', 'unix_time'],
+}))
+  for (const n of names) AUTO[n] = m;
+export { AUTO };
+
 export class Checker {
   constructor(load) {
     resetTypes();
@@ -39,6 +47,11 @@ export class Checker {
       });
     if (!this.files.has(r.file)) this.add(r.file, r.src, r.std);
   }
+  // Some names bring their module along by themselves, so nobody has to import `to_json`.
+  auto(name) {
+    const m = AUTO[name];
+    if (m && !this.files.has(`std/${m}.ctn`)) this.use(m, null, null);
+  }
   add(file, src, std = false) {
     this.files.set(file, src);
     if (std) this.std.add(file);
@@ -47,6 +60,7 @@ export class Checker {
     lost.forEach((n) => this.lost.add(n));
     for (const d of decls) {
       d.std = std;
+      if (std && /^Tuple[234]$/.test(d.name)) d.fields.forEach((f, i) => (f.name = String(i)));
       d.uses = new Map();
       d.src = src;
       try {
@@ -149,6 +163,7 @@ export class Checker {
         hint: 'use separate f32 values',
       });
     if (PRIMS.includes(t.name)) return T[t.name];
+    if (!this.types.has(t.name)) this.auto(t.name);
     const d = this.types.get(t.name);
     if (!d) {
       if (this.lost.has(t.name)) throw quiet();
@@ -340,7 +355,8 @@ export class Checker {
   gen(key, src) {
     let d = this.insts.get('gen:' + key);
     if (d) return d;
-    const { decls, errors } = parse(src, '<generated>');
+    src = src();
+    const { decls, errors } = parse(src, `<${key}>`);
     if (errors.length) throw errors[0];
     d = decls[0];
     d.std = true;
@@ -463,8 +479,9 @@ export function fits(t, want) {
 }
 export function typeText(t) {
   if (t.k === 'arr') return `[${typeText(t.el)}]`;
-  if (t.k === 'fnt') return `fn(${t.ps.map(typeText).join(', ')})${t.ret ? ' -> ' + typeText(t.ret) : ''}`;
+  if (t.k === 'fnt') return `fn(${t.ps.map((p) => (p.mut ? 'mut ' : '') + typeText(p)).join(', ')})${t.ret ? ' -> ' + typeText(t.ret) : ''}`;
   if (t.name === 'Option') return typeText(t.args[0]) + '?';
+  if (/^Tuple[234]$/.test(t.name)) return `(${t.args.map(typeText).join(', ')})`;
   return t.name + (t.args.length ? `<${t.args.map(typeText).join(', ')}>` : '');
 }
 export const sigText = (d) =>

@@ -4,8 +4,8 @@
 //   * parameters are borrowed; `mut` parameters are borrowed exclusively
 //   * copies are explicit in the IR (`clone`) and removed later when the source is never used again
 import { Diag, closest } from './diag.js';
-import { T, vecT, arr, heap, show, lamType, PRIMS } from './types.js';
-import { quiet, fix, fits, sigText, typeText } from './check.js';
+import { T, vecT, arr, heap, show, isTuple, isMap, PRIMS } from './types.js';
+import { quiet, fix, fits, sigText, typeText, AUTO } from './check.js';
 import { BUILTINS } from './builtins.js';
 
 let lamIds = 0;
@@ -91,7 +91,7 @@ export class Ctx {
   lint(s) {
     for (const [n, b] of s.names)
       if (b.k === 'loc' && b.l.at && !n.startsWith('_') && !this.f.lams?.length) {
-        if (!b.l.uses && !(b.l.param && this.f.decl?.hook))
+        if (!b.l.uses && !(b.l.param && (this.f.decl?.hook || (b.l.mode === 'mut' && b.l.writes))))
           this.ck.warn('W001', `\`${n}\` is never used`, b.l.at, {
             hint: `remove it, or call it \`_${n}\` if that is on purpose`,
           });
@@ -190,7 +190,9 @@ export class Ctx {
         tok,
         l.param
           ? {
-              hint: `declare it as \`mut ${l.name}: ${show(l.t)}\` if the caller should see the change, or copy it: \`var my_${l.name} = ${l.name}\``,
+              hint: this.f.name === 'lambda'
+                ? `write \`|mut ${l.name}|\` if this function may change it`
+                : `declare it as \`mut ${l.name}: ${show(l.t)}\` if the caller should see the change, or copy it: \`var my_${l.name} = ${l.name}\``,
             }
           : {
               hint: `declare it with \`var ${l.name} = ...\``,
@@ -369,7 +371,8 @@ export class Ctx {
         this.ck.report(e);
         this.f.bad = true;
         this.poison = true;
-        if (s.k === 'let') this.bind(s.name, { k: 'loc', l: this.local(s.name, T.err, { mut: true }) });
+        for (const n of s.k === 'let' ? [s.name] : s.k === 'lets' ? s.names.map((x) => x.v) : [])
+          this.bind(n, { k: 'loc', l: this.local(n, T.err, { mut: true }) });
       }
     }
     return null;
@@ -654,6 +657,7 @@ export class Ctx {
     }
     this.at = s.tok;
     if (s.k === 'let') return this.letStmt(s);
+    if (s.k === 'lets') return this.letsStmt(s);
     this.push();
     switch (s.k) {
       case 'expr': {
@@ -747,6 +751,38 @@ export class Ctx {
     this.let_(l, this.own(e));
     this.pop();
     scope.names.set(s.name, { k: 'loc', l });
+  }
+  // let (a, b) = pair
+  letsStmt(s) {
+    const scope = this.top;
+    this.push();
+    const e = this.ex(s.e);
+    if (!e || e.t === T.void) throw this.err('E052', "this doesn't give a value", s.e.tok);
+    this.tupleOf(e.t, s.names, s.e.tok);
+    const x = this.spill(this.own(e).own ? this.own(e) : { ...e, stable: false }, 'parts');
+    const ls = s.names.map((n, i) => {
+      if (n.v === '_') return null;
+      if (scope.names.has(n.v) || s.names.findIndex((m) => m.v === n.v) !== i)
+        throw this.err('E053', `\`${n.v}\` already exists in this block`, n, { hint: 'pick another name' });
+      const p = this.fld(x, i);
+      const l = this.local(n.v, p.t, { mut: s.mut, owned: true, scope, at: n });
+      l.isVar = s.mut;
+      this.let_(l, heap(p.t) ? { op: 'take', e: p, t: p.t, own: true, fx: 0 } : p);
+      return l;
+    });
+    this.pop();
+    ls.forEach((l) => l && scope.names.set(l.name, { k: 'loc', l }));
+  }
+  tupleOf(t, names, tok) {
+    if (t === T.err) throw quiet();
+    if (!isTuple(t))
+      throw this.err('E048', `this names ${names.length} parts, but the value is one ${show(t)}`, tok, {
+        hint: 'only grouped values like `(1, "a")` can be taken apart',
+      });
+    if (t.fields.length !== names.length)
+      throw this.err('E048', `this names ${names.length} parts, but ${show(t)} has ${t.fields.length}`, tok, {
+        hint: 'use `_` for a part you do not need',
+      });
   }
   mutPlace(ast, what = 'this') {
     const e = this.ex(ast);
@@ -843,6 +879,27 @@ export class Ctx {
       b = this.co(b, t, s.hi.tok, 'the range starts with');
       a = this.spill(a, 'lo');
       b = this.spill(b, 'hi');
+      if (s.many) throw this.err('E055', 'a range gives one number at a time', s.v);
+      if (s.by) {
+        // Count the rounds first, so `continue` can never skip a step.
+        const by = this.spill(this.co(this.ex(s.by, t), t, s.by.tok, 'the range is made of'), 'by');
+        if (by.op === 'const' && by.v === 0n)
+          throw this.err('E055', 'a step of 0 would never end', s.by.tok, {
+            hint: 'use 1, 2, -1 or any other whole number',
+          });
+        const n = this.spill(this.callStd('__steps', [a, b, by, K(s.incl, T.bool)], s.tok), 'n');
+        return this.loop(s, (body) => {
+          const k = this.local('k', T.i32);
+          const l = this.local(s.v.v, t, { at: s.v });
+          l.loopVar = true;
+          const at = { op: 'bin', o: '*', a: this.cast({ ...this.loc(k), stable: true }, t), b: by, t, fx: 0 };
+          const r = body(() => {
+            this.let_(l, { op: 'bin', o: '+', a, b: at, t, fx: 0, tok: s.tok });
+            this.bind(s.v.v, { k: 'loc', l });
+          });
+          this.emit({ op: 'for', l: k, a: K(0n, T.i32), b: n, incl: false, body: r.blk });
+        });
+      }
       return this.loop(s, (body) => {
         const l = this.local(s.v.v, t, { at: s.v });
         l.loopVar = true;
@@ -860,6 +917,7 @@ export class Ctx {
       throw this.err('E055', "can't loop over text directly", s.e.tok, {
         hint: 'use `.chars()` for letters or `.bytes()` for raw bytes',
       });
+    if (isMap(e.t)) return this.forMap(s, e);
     if (e.t.k !== 'arr')
       throw this.err('E055', `can't loop over ${show(e.t)}`, s.e.tok, {
         hint: 'loops work on ranges like `0..10` and on lists',
@@ -867,6 +925,7 @@ export class Ctx {
     e = e.own || !e.place ? this.spill(e, 'xs') : this.stab(e);
     const n = this.spill(this.intr('len', [e], T.i32), 'n');
     const el = e.t.el;
+    if (s.many) this.tupleOf(el, s.many, s.v);
     this.loop(s, (body) => {
       const i = this.local(s.idx ? s.idx.v : 'i', T.i32, { at: s.idx || null });
       i.loopVar = true;
@@ -884,16 +943,50 @@ export class Ctx {
       const go = () =>
         body(() => {
           if (s.idx) this.bind(s.idx.v, { k: 'loc', l: i });
-          if (s.v.v === '_') return;
-          if (heap(el)) this.bind(s.v.v, { k: 'alias', e: it, at: s.v });
-          else {
-            const l = this.local(s.v.v, el, { at: s.v });
-            l.loopVar = l.fromList = true;
-            this.let_(l, it);
-            this.bind(s.v.v, { k: 'loc', l });
-          }
+          if (s.many) s.many.forEach((q, k) => this.bindItem(q, this.fld(it, k)));
+          else this.bindItem(s.v, it);
         });
       const r = this.freeze(e.root, 'a loop is going through it', go);
+      this.emit({ op: 'for', l: i, a: K(0n, T.i32), b: n, incl: false, body: r.blk });
+    });
+  }
+  // Name one item of a list: big values are only looked at, small ones are copied.
+  bindItem(q, it) {
+    if (q.v === '_') return;
+    if (heap(it.t)) return this.bind(q.v, { k: 'alias', e: it, at: q });
+    const l = this.local(q.v, it.t, { at: q });
+    l.loopVar = l.fromList = true;
+    this.let_(l, it);
+    this.bind(q.v, { k: 'loc', l });
+  }
+  // for key, value in map
+  forMap(s, e) {
+    if (!s.idx || s.many)
+      throw this.err('E055', 'a map gives a key and a value each time', s.v, {
+        hint: 'write `for key, value in map { ... }`, or loop over `map.keys()`',
+      });
+    e = e.own || !e.place ? this.spill(e, 'm') : this.stab(e);
+    const ks = this.fld(e, 0),
+      vs = this.fld(e, 1);
+    const n = this.spill(this.intr('len', [ks], T.i32), 'n');
+    this.loop(s, (body) => {
+      const i = this.local('i', T.i32);
+      const at = (l) => ({
+        op: 'idx',
+        a: l,
+        i: { ...this.loc(i), stable: true },
+        t: l.t.el,
+        place: true,
+        root: e.root,
+        fx: 0,
+        safe: true,
+      });
+      const r = this.freeze(e.root, 'a loop is going through it', () =>
+        body(() => {
+          this.bindItem(s.idx, at(ks));
+          this.bindItem(s.v, at(vs));
+        }),
+      );
       this.emit({ op: 'for', l: i, a: K(0n, T.i32), b: n, incl: false, body: r.blk });
     });
   }
@@ -1032,6 +1125,7 @@ export class Ctx {
         return;
       case 'struct': {
         if (e.t.name === 'Var') return this.fmt(sb, this.fld(this.borrowPlace(e), 0));
+        if (isMap(e.t)) return this.emit({ op: 'ex', e: this.callStd('__fmt_map', [p, this.borrow(e)]) });
         const st = e.t;
         const f = this.ck.synth(
           'fmt ' + st.key,
@@ -1044,9 +1138,9 @@ export class Ctx {
             const lit = (x) =>
               c.emit({ op: 'ex', e: c.intr('str_append', [s, { op: 'str', v: x, t: T.str }], T.void) });
             if (!st.variants) {
-              lit(st.name + '(');
+              lit(isTuple(st) ? '(' : st.name + '(');
               st.fields.forEach((q, i) => {
-                lit((i ? ', ' : '') + q.name + ': ');
+                lit((i ? ', ' : '') + (isTuple(st) ? '' : q.name + ': '));
                 c.fmtP(s, c.fld(v, i));
               });
               lit(')');
@@ -1341,6 +1435,7 @@ export class Ctx {
     }
     if (t === T.str) return this.intr('str_eq', [this.borrow(a), this.borrow(b)], T.bool);
     if (t.k === 'arr') return this.callStd('__eq_list', [this.borrow(a), this.borrow(b)], tok);
+    if (isMap(t)) return this.callStd('__eq_map', [this.borrow(a), this.borrow(b)], tok);
     if (t.k === 'struct') {
       const f = this.ck.synth(
         'eq ' + t.key,
@@ -1402,8 +1497,41 @@ export class Ctx {
         t: T.bool,
         fx: 0,
       };
-    if (!a.t.num) throw this.err('E102', `can't order ${show(a.t)} with \`${o}\``, tok);
+    if (isTuple(a.t))
+      return { op: 'cmp', o, a: this.order(a, b, tok), b: K(0n, T.i32), t: T.bool, fx: fxOf(a, b) };
+    if (!a.t.num)
+      throw this.err('E102', `can't order ${show(a.t)} with \`${o}\``, tok, {
+        hint: a.t.k === 'struct' ? 'compare one of its fields, or sort with `sort_key(|x| x.field)`' : undefined,
+      });
     return { op: 'cmp', o, a, b, t: T.bool, fx: fxOf(a, b) };
+  }
+
+  // -1, 0 or 1: the first part that differs decides.
+  order(a, b, tok) {
+    const t = a.t;
+    const f = this.ck.synth(
+      'order ' + t.key,
+      [
+        ['a', t],
+        ['b', t],
+      ],
+      T.i32,
+      (c, x, y) => {
+        t.fields.forEach((_, i) => {
+          const p = c.fld(x, i),
+            q = c.fld(y, i);
+          for (const [o, v] of [
+            ['<', -1n],
+            ['>', 1n],
+          ]) {
+            const r = c.arm(() => c.ret(K(v, T.i32)));
+            c.emit({ op: 'if', c: c.compare(o, p, q, tok), a: r.blk, b: null });
+          }
+        });
+        return K(0n, T.i32);
+      },
+    );
+    return this.call(f, [this.borrow(a), this.borrow(b)]);
   }
 
   // ---- expressions ----
@@ -1638,8 +1766,14 @@ export class Ctx {
       return { ...this.loc(d), stable: true };
     }
     if (o === '??') {
-      const e = this.ex(a.a);
-      if (e.t.name !== 'Option')
+      if (!exp && this.vague(a.a)) {
+        exp = this.peekType(a.b);
+        if (exp?.lit) exp = exp === T.ilit ? T.i32 : T.f32;
+      }
+      const e = this.ex(a.a, this.hope(a.a, exp));
+      if (e.t === T.err) throw quiet();
+      const res = e.t.name === 'Result';
+      if (e.t.name !== 'Option' && !res)
         throw this.err(
           'E062',
           `\`??\` needs an optional value on the left, but this is ${show(e.t)}`,
@@ -1648,12 +1782,13 @@ export class Ctx {
         );
       const s = e.place && !e.own ? this.stab(e) : this.spill(e);
       const el = e.t.args[0];
+      const good = res ? 0 : 1;
       return this.choose(
         [
           {
-            c: () => ({ op: 'cmp', o: '==', a: this.fld(s, 0), b: K(1n, T.i32), t: T.bool, fx: 0 }),
+            c: () => ({ op: 'cmp', o: '==', a: this.fld(s, 0), b: K(BigInt(good), T.i32), t: T.bool, fx: 0 }),
             body: () => {
-              const p = this.fld(s, 1);
+              const p = this.fld(s, s.t.variants[good].slots[0]);
               return e.own && heap(el) ? { op: 'take', e: p, t: el, own: true, fx: 0 } : p;
             },
           },
@@ -1806,8 +1941,23 @@ export class Ctx {
     });
     return { op: 'mk', args: fs, t: st, own: heap(st), fx: fxOf(...es) };
   }
-  try_(a) {
-    const e = this.ex(a.e);
+  // What a call should give when its result goes through `?` or `??`, so generics can be worked out.
+  hope(ast, exp) {
+    if (!exp || exp.lit || ast.k !== 'call' || ast.f.k !== 'name') return undefined;
+    this.ck.auto(ast.f.name);
+    const n = BUILTINS[ast.f.name]?.gives || this.ck.fns.get(ast.f.name)?.find((d) => d.tps.length)?.ret?.name;
+    return n === 'Option' || n === 'Result' ? this.ck.inst(this.ck.types.get(n), [exp]) : undefined;
+  }
+  // Does this call leave its result type open, like `from_json(text)`?
+  vague(ast) {
+    if (ast.k !== 'call' || ast.f.k !== 'name' || ast.self) return false;
+    this.ck.auto(ast.f.name);
+    const d = this.ck.fns.get(ast.f.name)?.find((x) => x.tps.length);
+    const tv = new Map();
+    return !!d && d.tps.some((n) => d.params.every((p) => freeVar(p.type, { tps: [n], tv }) !== n));
+  }
+  try_(a, exp) {
+    const e = this.ex(a.e, this.hope(a.e, exp));
     const n = e.t.name;
     if (n !== 'Option' && n !== 'Result')
       throw this.err('E064', `\`?\` needs an optional value or a Result, but this is ${show(e.t)}`, a.tok);
@@ -1862,6 +2012,8 @@ export class Ctx {
             { hint: `create one with \`${a.self.name}(...)\`` },
           );
       }
+      if (name === 'with' && args.length && args.every((x) => x.name) && !this.ck.fns.has('with'))
+        return this.with_(a, args);
       args.unshift({ e: a.self, self: true, mut: true });
     } else {
       const b = this.look(name);
@@ -1875,7 +2027,16 @@ export class Ctx {
             tok,
           );
         const es = this.seq(
-          args.map((x, i) => () => this.borrow(this.co(this.ex(x.e, ps[i]), ps[i], x.e.tok))),
+          args.map((x, i) => () => {
+            if (!b.lam.muts[i]) return this.borrow(this.co(this.ex(x.e, ps[i]), ps[i], x.e.tok));
+            if (!x.mut)
+              throw this.err('E067', `\`${name}\` changes this, so mark it with \`mut\``, x.e.tok, {
+                fix: { ...fix(x.e.tok, 'mut '), end: x.e.tok.pos },
+              });
+            const p = this.mutPlace(x.e);
+            if (p.t !== ps[i]) throw this.err('E101', `expected ${show(ps[i])}, but this is ${show(p.t)}`, x.e.tok);
+            return { ...p, mutArg: true };
+          }),
         );
         return this.callLam(b.lam, b.hidden, es, tok);
       }
@@ -1886,6 +2047,7 @@ export class Ctx {
       if (this.ck.variants.has(name) && !this.ck.fns.has(name))
         return this.variant(name, null, args, tok, exp);
     }
+    if (!this.ck.fns.has(name)) this.ck.auto(name);
     const c = this.ck.fns.get(name);
     const bi = BUILTINS[name];
     if (bi) {
@@ -1911,7 +2073,8 @@ export class Ctx {
         });
       const s = closest(name, [
         ...[...this.ck.fns.keys()].filter((n) => !n.startsWith('_') && !n.startsWith('op')),
-        ...Object.keys(BUILTINS),
+        ...Object.keys(BUILTINS).filter((n) => n[0] !== '_'),
+        ...Object.keys(AUTO),
         ...this.ck.types.keys(),
         ...this.ck.variants.keys(),
       ]);
@@ -1928,6 +2091,42 @@ export class Ctx {
       );
     }
     return this.resolveCall(c, name, args, tok, exp);
+  }
+  // point.with(x: 3): a copy with some fields replaced
+  with_(a, args) {
+    let e = this.ex(a.self);
+    if (e.t === T.err) throw quiet();
+    if (e.t.k !== 'struct' || e.t.variants)
+      throw this.err('E063', `\`with\` works on structs, but this is ${show(e.t)}`, a.self.tok);
+    const t = e.t;
+    if (t.decl) this.ck.noteUse(this.decl, t.decl, a.f.tok);
+    const owned = e.own && heap(t);
+    e = e.place && !e.own ? this.stab(e) : this.spill(e);
+    const names = t.fields.map((f) => f.name);
+    const slot = args.map((x) => {
+      const i = names.indexOf(x.name);
+      if (i >= 0) return i;
+      const s = closest(x.name, names);
+      throw this.err(
+        'E063',
+        `${show(t)} has no field \`${x.name}\``,
+        x.at,
+        s ? { hint: `did you mean \`${s}\`?`, fix: fix(x.at, s) } : { hint: `its fields are: ${names.join(', ')}` },
+      );
+    });
+    const es = this.seq(
+      args.map((x, k) => () => {
+        const f = t.fields[slot[k]];
+        return this.own(this.co(this.ex(x.e, f.t), f.t, x.e.tok, `field \`${f.name}\` is`));
+      }),
+    );
+    const fs = t.fields.map((f, i) => {
+      const k = slot.lastIndexOf(i);
+      if (k >= 0) return es[k];
+      const p = this.fld(e, i);
+      return owned && heap(p.t) ? { op: 'take', e: p, t: p.t, own: true, fx: 0 } : this.own(p);
+    });
+    return { op: 'mk', args: fs, t, own: heap(t), fx: fxOf(...fs) };
   }
   peekType(ast) {
     const b = this.blk,
@@ -1952,7 +2151,7 @@ export class Ctx {
       if (lam.ps.length !== pt.ps.length)
         throw this.err('E065', 'this function takes a different number of values', ast.tok);
       lam.ps.forEach((t, i) => {
-        if (this.ck.unify(pt.ps[i], t, env, from) < 0)
+        if (lam.muts[i] !== !!pt.ps[i].mut || this.ck.unify(pt.ps[i], t, env, from) < 0)
           throw this.err(
             'E101',
             `this function takes ${show(t)}, but ${typeText(pt.ps[i])} is needed`,
@@ -1975,7 +2174,7 @@ export class Ctx {
     c.decl = this.decl;
     c.push();
     if (ast.k === 'name') {
-      const ps = pt.ps.map((_, i) => ({ name: 'a' + i, at: null, type: null }));
+      const ps = pt.ps.map((p, i) => ({ name: 'a' + i, at: null, type: null, mut: p.mut }));
       ast = {
         ps,
         body: {
@@ -1988,7 +2187,7 @@ export class Ctx {
               e: {
                 k: 'call',
                 f: ast,
-                args: ps.map((p) => ({ e: { k: 'name', name: p.name, tok: ast.tok } })),
+                args: ps.map((p) => ({ mut: p.mut, e: { k: 'name', name: p.name, tok: ast.tok } })),
                 tok: ast.tok,
               },
             },
@@ -2022,7 +2221,11 @@ export class Ctx {
       return this.ck.resolve(p, env, from);
     });
     const own = ts.map((t, i) => {
-      const e = c.param(ast.ps[i].name, t, 'val', ast.ps[i].at);
+      if (ast.ps[i].mut && !pt.ps[i].mut)
+        throw this.err('E067', `\`${ast.ps[i].name}\` can't be changed here`, ast.ps[i].at, {
+          hint: 'this function only hands over a value to look at; return the new value instead',
+        });
+      const e = c.param(ast.ps[i].name, t, ast.ps[i].mut ? 'mut' : 'val', ast.ps[i].at);
       c.bind(ast.ps[i].name, { k: 'loc', l: e.l });
       return e;
     });
@@ -2040,7 +2243,7 @@ export class Ctx {
         ast.tok,
       );
     f.params = [...f.capList.map((x) => x.p), ...own.map((e) => e.l)];
-    const lam = { id: ++lamIds, f, ps: ts, captures: f.capList };
+    const lam = { id: ++lamIds, f, ps: ts, muts: ast.ps.map((p) => !!p.mut), captures: f.capList };
     return lam;
   }
   construct(d, args, a, exp) {
@@ -2175,13 +2378,19 @@ export class Ctx {
     }
     const one = via.length === 1 ? via[0] : null;
     const isRaw = (d) => d.params.some((p) => p.type.name === 'Var') || d.ret?.name === 'Var';
-    // Evaluate arguments in the order they are written.
+    // Evaluate arguments in the order they are written. With one candidate, what earlier
+    // arguments say about its type names helps the later ones: `m.set(key, [])` just works.
+    const known = { tv: new Map(), tps: one?.d.tps || [], ad: this.ad && one && !isRaw(one.d) };
+    const learn = (k, e) => {
+      if (one && one.d.tps.length && e.t && !e.lazy) this.ck.unify(one.d.params[one.m[k]].type, e.t, known, one.d);
+      return e;
+    };
     const es = this.seq(
       args.map((x, k) => () => {
         if (x.pre) {
           const e = x.pre === true ? x.e : x.pre;
           if (x.pre === true && one?.d.params[one.m[k]].mut) e.mutArg = true;
-          return e;
+          return learn(k, e);
         }
         if (lazy(x)) return { lazy: true };
         const p = one?.d.params[one.m[k]];
@@ -2193,16 +2402,15 @@ export class Ctx {
               fix: { ...fix(x.e.tok, 'mut '), end: x.e.tok.pos },
             });
           const e = this.mutPlace(x.e);
-          return { ...e, mutArg: true };
+          return learn(k, { ...e, mutArg: true });
         }
         if (x.mut && !x.self && p)
           throw this.err('E067', `\`${name}\` doesn't change this, so \`mut\` isn't needed`, x.e.tok);
         let w;
-        if (p && !freeVar(p.type, { tps: one.d.tps, tv: new Map() }))
-          w = this.ck.resolve(p.type, { ad: this.ad && !isRaw(one.d) }, one.d);
+        if (p && p.type.k !== 'fnt' && !freeVar(p.type, known)) w = this.ck.resolve(p.type, known, one.d);
         const e = this.ex(x.e, w);
         if (!e || e.t === T.void) throw this.err('E052', "this doesn't give a value to pass", x.e.tok);
-        return this.borrow(e);
+        return learn(k, this.borrow(e));
       }),
     );
     if (es.some((e) => e.t === T.err)) throw quiet();

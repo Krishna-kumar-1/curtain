@@ -213,7 +213,7 @@ export function emitWasm(prog, opt = {}) {
     trap: imp('trap', ['i32', 'i32', 'i32', 'i32'], []),
     fmt: imp('fmt', ['f64', 'i32', 'i32', 'i32'], ['i32']),
     fmti: imp('fmti', ['i64', 'i32', 'i32'], ['i32']),
-    now: imp('now', [], ['f64']),
+    now: imp('now', ['i32'], ['f64']),
     m1: imp('m1', ['i32', 'f64'], ['f64']),
     m2: imp('m2', ['i32', 'f64', 'f64'], ['f64']),
     str2f: imp('str2f', ['i32', 'i32'], ['f64']),
@@ -1523,7 +1523,13 @@ export function emitWasm(prog, opt = {}) {
           return;
         }
         case 'now':
-          a.call(H.now);
+          a.i32(0).call(H.now);
+          return;
+        case 'unix':
+          a.i32(1).call(H.now);
+          return;
+        case 'zone':
+          a.i32(2).call(H.now).op('i32.trunc_sat_f64_s');
           return;
         case 'str2f': {
           const p = place(x[0]);

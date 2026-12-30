@@ -3,6 +3,10 @@
 
 enum Option<T> { None, Some(T) }
 enum Result<T> { Ok(T), Err(str) }
+// `(a, b)` is a Tuple2. Its parts are `.0` and `.1`.
+struct Tuple2<A, B> { a: A, b: B }
+struct Tuple3<A, B, C> { a: A, b: B, c: C }
+struct Tuple4<A, B, C, D> { a: A, b: B, c: C, d: D }
 
 const PI = 3.14159265
 const TAU = 6.28318531
@@ -137,6 +141,18 @@ fn rotate(p: vec2, angle: f32) -> vec2 {
   vec2(c * p.x - s * p.y, s * p.x + c * p.y)
 }
 
+// How many rounds `for i in lo..hi step by` makes.
+fn __steps(lo: i32, hi: i32, by: i32, incl: bool) -> i32 {
+  let far = if by > 0 { hi - lo } else { lo - hi }
+  let one = abs(by)
+  if one == 0 || far < 0 || (far == 0 && !incl) { 0 } else { if incl { far / one + 1 } else { (far - 1) / one + 1 } }
+}
+fn __steps(lo: i64, hi: i64, by: i64, incl: bool) -> i32 {
+  let far = if by > 0 { hi - lo } else { lo - hi }
+  let one = abs(by)
+  if one == 0 || far < 0 || (far == 0 && !incl) { 0 } else { i32(if incl { far / one + 1 } else { (far - 1) / one + 1 }) }
+}
+
 // ---- lists ----
 fn is_empty<T>(xs: [T]) -> bool = xs.len() == 0
 fn is_empty(s: str) -> bool = s.len() == 0
@@ -171,6 +187,7 @@ fn reduce<T, U>(xs: [T], start: U, f: fn(U, T) -> U) -> U {
   acc
 }
 fn each<T>(xs: [T], f: fn(T)) { for x in xs { f(x) } }
+fn update<T>(mut xs: [T], f: fn(mut T)) { for i in 0..xs.len() { f(mut xs[i]) } }
 fn any<T>(xs: [T], f: fn(T) -> bool) -> bool { for x in xs { if f(x) { return true } }
   false }
 fn all<T>(xs: [T], f: fn(T) -> bool) -> bool { for x in xs { if !f(x) { return false } }
@@ -211,10 +228,72 @@ fn min_of<T>(xs: [T]) -> T? { if xs.len() == 0 { return None }
   var m = xs[0]
   for x in xs { if x < m { m = x } }
   Some(m) }
+// Whole numbers and f32 sort by their digits, which is faster than comparing.
+fn sort(mut xs: [i32]) { if xs.len() < 256 { __sort(mut xs, 0, xs.len() - 1, 40, |a, b| a < b)
+    return }
+  var k = xs.map(|x| u32(x) ^ 0x80000000)
+  __digits(mut k)
+  for i, x in k { xs[i] = i32(x ^ 0x80000000) } }
+fn sort(mut xs: [f32]) { if xs.len() < 256 { __sort(mut xs, 0, xs.len() - 1, 40, |a, b| a < b)
+    return }
+  var k = xs.map(|x| { let b = bits(x)
+    if (b >> 31) == 1 { b ^ 0xffffffff } else { b | 0x80000000 } })
+  __digits(mut k)
+  for i, x in k { xs[i] = from_bits(if (x >> 31) == 1 { x & 0x7fffffff } else { x ^ 0xffffffff }) } }
+fn sort(mut xs: [u32]) { __digits(mut xs) }
+fn __digits(mut a: [u32]) {
+  let n = a.len()
+  var b: [u32] = fill(n, 0)
+  for pass in 0..3 {
+    let shift = u32(pass * 11)
+    var at = fill(2049, 0)
+    for x in a { at[i32((x >> shift) & 2047) + 1] += 1 }
+    for i in 0..2048 { at[i + 1] += at[i] }
+    for x in a { let d = i32((x >> shift) & 2047)
+      b[at[d]] = x
+      at[d] += 1 }
+    let t = take(mut a)
+    a = take(mut b)
+    b = t
+  }
+}
+fn zip<A, B>(xs: [A], ys: [B]) -> [(A, B)] {
+  var out: [(A, B)] = []
+  for i in 0..min(xs.len(), ys.len()) { out.push((xs[i], ys[i])) }
+  out
+}
+fn flat_map<T, U>(xs: [T], f: fn(T) -> [U]) -> [U] { var out: [U] = []
+  for x in xs { out += f(x) }
+  out }
+fn chunks<T>(xs: [T], size: i32) -> [[T]] { var out: [[T]] = []
+  for i in 0..xs.len() step max(size, 1) { out.push(xs[i..min(i + max(size, 1), xs.len())]) }
+  out }
+fn unique<T>(xs: [T]) -> [T] { var seen: Map<T, bool> = Map()
+  var out: [T] = []
+  for x in xs { if !seen.has(x) { seen.set(x, true)
+      out.push(x) } }
+  out }
+fn group_by<T, K>(xs: [T], key: fn(T) -> K) -> Map<K, [T]> {
+  var out: Map<K, [T]> = Map()
+  for x in xs { out.change(key(x), [], |mut list| list.push(x)) }
+  out
+}
+fn count<T>(xs: [T], f: fn(T) -> bool) -> i32 { var n = 0
+  for x in xs { if f(x) { n += 1 } }
+  n }
+fn max_by<T, K>(xs: [T], key: fn(T) -> K) -> T? { if xs.len() == 0 { return None }
+  var best = 0
+  for i in 1..xs.len() { if key(xs[best]) < key(xs[i]) { best = i } }
+  Some(xs[best]) }
+fn min_by<T, K>(xs: [T], key: fn(T) -> K) -> T? { if xs.len() == 0 { return None }
+  var best = 0
+  for i in 1..xs.len() { if key(xs[i]) < key(xs[best]) { best = i } }
+  Some(xs[best]) }
 fn sort<T>(mut xs: [T]) { let n = xs.len()
   __sort(mut xs, 0, n - 1, 40, |a, b| a < b) }
 fn sort_by<T>(mut xs: [T], less: fn(T, T) -> bool) { let n = xs.len()
   __sort(mut xs, 0, n - 1, 40, less) }
+fn sort_key<T, K>(mut xs: [T], key: fn(T) -> K) { xs.sort_by(|a, b| key(a) < key(b)) }
 fn sorted<T>(xs: [T]) -> [T] { var out = xs
   out.sort()
   out }
@@ -289,9 +368,23 @@ fn __fmt_list<T>(mut out: str, xs: [T]) { out += "["
   out += "]" }
 fn __fmt_item(mut out: str, s: str) { __quote(mut out, s) }
 fn __fmt_item<T>(mut out: str, x: T) { out += str(x) }
-fn __quote(mut out: str, s: str) { out += "\""
-  out += s
-  out += "\"" }
+fn __quote(mut out: str, s: str) {
+  out += "\""
+  var from = 0
+  for i in 0..s.len() {
+    let c = s[i]
+    if c >= 32 && c != '"' && c != '\\' { continue }
+    out += s[from..i]
+    from = i + 1
+    if c == '"' { out += "\\\"" } else { if c == '\\' { out += "\\\\" } else { if c == '\n' { out += "\\n" } else {
+          if c == '\t' { out += "\\t" } else { let d = "0123456789abcdef"
+            out += "\\u00"
+            out += d[i32(c >> 4)..i32(c >> 4) + 1]
+            out += d[i32(c & 15)..i32(c & 15) + 1] } } } }
+  }
+  out += s[from..]
+  out += "\""
+}
 fn __pad(mut out: str, from: i32, width: i32, left: bool, with: u8) {
   let body = out[from..]
   let gap = width - body.count_chars()
@@ -378,6 +471,15 @@ fn replace(s: str, from: str, to: str) -> str = s.split(from).join(to)
 fn repeat(s: str, n: i32) -> str { var out = ""
   for _ in 0..n { out += s }
   out }
+fn capitalize(s: str) -> str = if s.len() == 0 { "" } else { s[..1].upper() + s[1..] }
+fn commas(n: i64) -> str {
+  let digits = "{abs(n)}"
+  var out = if n < 0 { "-" } else { "" }
+  for i in 0..digits.len() { if i > 0 && (digits.len() - i) % 3 == 0 { out += "," }
+    out += digits[i..i + 1] }
+  out
+}
+fn commas(n: i32) -> str = commas(i64(n))
 fn upper(s: str) -> str = text(s.bytes().map(|b| if b >= 'a' && b <= 'z' { b - 32 } else { b }))
 fn lower(s: str) -> str = text(s.bytes().map(|b| if b >= 'A' && b <= 'Z' { b + 32 } else { b }))
 fn parse_int(s: str) -> i32? {
@@ -421,6 +523,23 @@ fn hash(s: str) -> u32 { var h: u32 = 2166136261
   hash(h) }
 
 struct Map<K, V> { ks: [K] = [], vs: [V] = [], slots: [i32] = [] }
+fn __fmt_map<K, V>(mut out: str, m: Map<K, V>) {
+  out += "\{"
+  var first = true
+  for k, v in m { if !first { out += ", " }
+    first = false
+    __fmt_item(mut out, k)
+    out += ": "
+    __fmt_item(mut out, v) }
+  out += "}"
+}
+fn __eq_map<K, V>(a: Map<K, V>, b: Map<K, V>) -> bool {
+  if a.len() != b.len() { return false }
+  for k, v in a { match b.get(k) { Some(w) => { if w != v { return false } }
+      None => { return false } } }
+  true
+}
+fn is_empty<K, V>(m: Map<K, V>) -> bool = m.ks.len() == 0
 fn len<K, V>(m: Map<K, V>) -> i32 = m.ks.len()
 fn keys<K, V>(m: Map<K, V>) -> [K] = m.ks
 fn values<K, V>(m: Map<K, V>) -> [V] = m.vs
@@ -451,6 +570,11 @@ fn set<K, V>(mut m: Map<K, V>, key: K, value: V) {
   m.slots[s] = m.ks.len()
   m.ks.push(key)
   m.vs.push(value)
+}
+fn change<K, V>(mut m: Map<K, V>, key: K, start: V, f: fn(mut V)) {
+  if !m.has(key) { m.set(key, start) }
+  let at = m.slots[__slot(m, key)]
+  f(mut m.vs[at])
 }
 fn delete<K, V>(mut m: Map<K, V>, key: K) -> bool {
   if m.ks.len() == 0 { return false }

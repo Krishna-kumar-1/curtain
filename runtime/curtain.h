@@ -362,11 +362,32 @@ NOINL double io_now(void) {
   QueryPerformanceCounter(&c);
   return (double)c.QuadPart / (double)f.QuadPart;
 }
+NOINL double io_unix(void) {
+  FILETIME t;
+  GetSystemTimeAsFileTime(&t);
+  return (double)(((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime) / 1e7 - 11644473600.0;
+}
+NOINL int32_t io_zone(void) {
+  TIME_ZONE_INFORMATION z;
+  DWORD k = GetTimeZoneInformation(&z);
+  return -(int32_t)(z.Bias + (k == TIME_ZONE_ID_DAYLIGHT ? z.DaylightBias : z.StandardBias));
+}
 #else
 NOINL double io_now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+NOINL double io_unix(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+NOINL int32_t io_zone(void) {
+  time_t t = time(NULL);
+  struct tm l;
+  localtime_r(&t, &l);
+  return (int32_t)(l.tm_gmtoff / 60);
 }
 #endif
 NOINL char *c_path(str s) {

@@ -219,6 +219,21 @@ export function lex(src, file, base = 0, end = src.length) {
   toks.push({ k: 'eof', v: 'end of file', file, pos: end, end, nl: true });
   return toks;
 
+  // From an opening quote to just past its closing one, stepping over `{ }` and the text inside those.
+  function skipText(j) {
+    let depth = 0;
+    for (j++; j < end && src[j] !== '\n'; j++) {
+      const x = src[j];
+      if (x === '\\') j++;
+      else if (x === '{') depth++;
+      else if (x === '}' && depth) depth--;
+      else if (x === '"') {
+        if (!depth) return j + 1;
+        j = skipText(j) - 1;
+      }
+    }
+    return j;
+  }
   function lexString() {
     const start = i;
     i++;
@@ -239,9 +254,15 @@ export function lex(src, file, base = 0, end = src.length) {
           i += 4;
           continue;
         }
+        const u = e === 'u' && /^\{([0-9a-fA-F]{1,6})\}/.exec(src.slice(i + 2, i + 10));
+        if (u && parseInt(u[1], 16) < 0x110000) {
+          s += String.fromCodePoint(parseInt(u[1], 16));
+          i += 2 + u[0].length;
+          continue;
+        }
         if (!(e in ESC))
           throw new Diag('E006', `unknown escape \`\\${e}\``, at(i, i + 2), {
-            hint: 'escapes are \\n \\t \\r \\0 \\\\ \\" \\{ \\} \\xNN',
+            hint: 'escapes are \\n \\t \\r \\0 \\\\ \\" \\{ \\} \\xNN \\u{1F600}',
           });
         s += ESC[e];
         i += 2;
@@ -256,8 +277,14 @@ export function lex(src, file, base = 0, end = src.length) {
           const x = src[j];
           if (x === '\n') break;
           if (x === '"') {
-            j++;
-            while (j < end && src[j] !== '"' && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+            j = skipText(j);
+            continue;
+          } else if (x === "'" && src[j + 1] === '\\' && src[j + 3] === "'") {
+            j += 4;
+            continue;
+          } else if (x === "'" && src[j + 2] === "'") {
+            j += 3;
+            continue;
           } else if ('{(['.includes(x)) depth++;
           else if ('})]'.includes(x)) depth--;
           else if (x === ':' && depth === 1 && /[.0-9<>]/.test(src[j + 1] || '')) fmtAt = j;

@@ -1,0 +1,39 @@
+// time: dates and clocks. Loaded by itself when you call one of these.
+
+/// A moment on the calendar. `weekday` is 0 for Sunday.
+struct Date { year: i32 = 1970, month: i32 = 1, day: i32 = 1, hour: i32 = 0, minute: i32 = 0, second: i32 = 0, weekday: i32 = 4 }
+
+/// Seconds since 1 January 1970, the way computers count time.
+fn unix_time() -> i64 = i64(floor(__unix()))
+/// The date and time right now, where the user is.
+fn today() -> Date = date_of(unix_time() + i64(__zone()) * 60)
+/// The date and time for a number of seconds since 1970.
+fn date_of(seconds: i64) -> Date {
+  let days = if seconds >= 0 { seconds / 86400 } else { -((86399 - seconds) / 86400) }
+  let s = i32(seconds - days * 86400)
+  let z = days + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let m = i32(if mp < 10 { mp + 3 } else { mp - 9 })
+  let y = i32(yoe + era * 400) + (if m <= 2 { 1 } else { 0 })
+  Date(y, m, i32(doy - (153 * mp + 2) / 5 + 1), s / 3600, s / 60 % 60, s % 60, i32(((days + 4) % 7 + 7) % 7))
+}
+/// Whole days since 1970; subtract two of these to count the days between dates.
+fn day_number(d: Date) -> i32 {
+  let y = if d.month <= 2 { d.year - 1 } else { d.year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400
+  let doy = (153 * (if d.month > 2 { d.month - 3 } else { d.month + 9 }) + 2) / 5 + d.day - 1
+  era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+fn month_name(d: Date) -> str = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.month - 1]
+fn day_name(d: Date) -> str = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d.weekday]
+/// 2026-12-30
+fn iso(d: Date) -> str = "{d.year:04}-{d.month:02}-{d.day:02}"
+/// 30 December 2026
+fn long_date(d: Date) -> str = "{d.day} {d.month_name()} {d.year}"
+/// 16:05
+fn clock_time(d: Date) -> str = "{d.hour:02}:{d.minute:02}"

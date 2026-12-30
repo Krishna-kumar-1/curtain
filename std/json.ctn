@@ -1,0 +1,321 @@
+// json: values to text and back. Loaded by itself when you call one of these.
+//
+//   let text = to_json(anything)
+//   let me: Person = from_json(text)?          every struct, enum, list and map works
+//   let me = from_json(text) ?? Person()       or fall back when the text is broken
+//
+// A field that is missing from the text gets its default value. Extra fields are ignored,
+// so old saved files keep working after you add a field.
+
+/// JSON whose shape you don't know in advance.
+enum Json { Null, Bool(bool), Num(f64), Text(str), List([Json]), Object(Map<str, Json>) }
+
+/// Turn any value into JSON text.
+fn to_json<T>(value: T) -> str {
+  var out = ""
+  __jput(mut out, value)
+  out
+}
+/// Read a value from JSON text. The type you ask for decides what must be in it.
+fn from_json<T>(text: str) -> Result<T> {
+  var j = __Json(text)
+  let v: T? = __jget(mut j)
+  if j.err.len() == 0 && __j_peek(mut j) != 0 { __j_fail(mut j, "there is more text after the value") }
+  if j.err.len() > 0 { return Err(j.err) }
+  match v { Some(x) => Ok(x), None => Err("this JSON is empty") }
+}
+
+/// Look up a field of an object.
+fn get(j: Json, key: str) -> Json? = match j { Object(m) => m.get(key), _ => None }
+fn as_text(j: Json) -> str? = match j { Text(s) => Some(s), _ => None }
+fn as_num(j: Json) -> f64? = match j { Num(n) => Some(n), _ => None }
+fn as_bool(j: Json) -> bool? = match j { Bool(b) => Some(b), _ => None }
+fn as_list(j: Json) -> [Json] = match j { List(xs) => xs, _ => [] }
+
+// ---- writing ----
+fn __j_put(mut out: str, v: bool) { out += if v { "true" } else { "false" } }
+fn __j_put(mut out: str, v: i32) { out += "{v}" }
+fn __j_put(mut out: str, v: i64) { out += "{v}" }
+fn __j_put(mut out: str, v: u8) { out += "{v}" }
+fn __j_put(mut out: str, v: u32) { out += "{v}" }
+fn __j_put(mut out: str, v: u64) { out += "{v}" }
+fn __j_put(mut out: str, v: f32) { if v - v == 0.0 { out += "{v}" } else { out += "null" } }
+fn __j_put(mut out: str, v: f64) { if v - v == 0.0 { out += "{v}" } else { out += "null" } }
+fn __j_put(mut out: str, v: str) { __quote(mut out, v) }
+fn __j_put(mut out: str, v: vec2) { __j_put_list(mut out, [v.x, v.y]) }
+fn __j_put(mut out: str, v: vec3) { __j_put_list(mut out, [v.x, v.y, v.z]) }
+fn __j_put(mut out: str, v: vec4) { __j_put_list(mut out, [v.x, v.y, v.z, v.w]) }
+fn __j_put_list<T>(mut out: str, xs: [T]) {
+  out += "["
+  for i, x in xs { if i > 0 { out += "," }
+    __jput(mut out, x) }
+  out += "]"
+}
+fn __j_put_option<T>(mut out: str, v: T?) { match v { Some(x) => { __jput(mut out, x) }
+    None => { out += "null" } } }
+fn __j_put_map<V>(mut out: str, m: Map<str, V>) {
+  out += "\{"
+  var first = true
+  for k, v in m { if !first { out += "," }
+    first = false
+    __quote(mut out, k)
+    out += ":"
+    __jput(mut out, v) }
+  out += "}"
+}
+fn __j_put_pairs<K, V>(mut out: str, m: Map<K, V>) {
+  out += "["
+  var first = true
+  for k, v in m { if !first { out += "," }
+    first = false
+    out += "["
+    __jput(mut out, k)
+    out += ","
+    __jput(mut out, v)
+    out += "]" }
+  out += "]"
+}
+fn __j_put_any(mut out: str, j: Json) {
+  match j {
+    Null => { out += "null" }
+    Bool(b) => { __j_put(mut out, b) }
+    Num(n) => { if n == floor(n) && abs(n) < 9e15 { out += "{i64(n)}" } else { __j_put(mut out, n) } }
+    Text(s) => { __quote(mut out, s) }
+    List(xs) => { __j_put_list(mut out, xs) }
+    Object(m) => { __j_put_map(mut out, m) }
+  }
+}
+
+// ---- reading ----
+struct __Json { s: str, at: i32 = 0, err: str = "", fresh: bool = false, deep: i32 = 0 }
+
+fn __j_fail(mut j: __Json, why: str) {
+  if j.err.len() > 0 { return }
+  var line = 1
+  for i in 0..min(j.at, j.s.len()) { if j.s[i] == '\n' { line += 1 } }
+  j.err = "{why} (line {line} of the JSON)"
+}
+fn __j_peek(mut j: __Json) -> u8 {
+  while j.at < j.s.len() && __space(j.s[j.at]) { j.at += 1 }
+  if j.at < j.s.len() { j.s[j.at] } else { 0 }
+}
+fn __j_what(mut j: __Json) -> str {
+  let c = __j_peek(mut j)
+  if c == 0 { return "the end" }
+  if c == '"' { return "text" }
+  if c == '\{' { return "an object" }
+  if c == '[' { return "a list" }
+  if c == 't' || c == 'f' { return "true or false" }
+  if c == 'n' { return "null" }
+  if c == '-' || (c >= '0' && c <= '9') { return "a number" }
+  "`{j.s[j.at..j.at + 1]}`"
+}
+fn __j_open(mut j: __Json, c: u8) -> bool? {
+  if __j_peek(mut j) != c {
+    let got = __j_what(mut j)
+    __j_fail(mut j, "expected {if c == '[' { "a list" } else { "an object" }}, found {got}")
+    return None
+  }
+  j.at += 1
+  j.fresh = true
+  j.deep += 1
+  if j.deep > 400 { __j_fail(mut j, "this JSON is nested too deeply")
+    return None }
+  Some(true)
+}
+// True when the list or object ends; steps over the comma otherwise.
+fn __j_shut(mut j: __Json, c: u8) -> bool {
+  if j.err.len() > 0 { return true }
+  let first = j.fresh
+  j.fresh = false
+  let p = __j_peek(mut j)
+  if p == c { j.at += 1
+    j.deep -= 1
+    return true }
+  if first { return false }
+  if p != ',' { let got = __j_what(mut j)
+    __j_fail(mut j, "expected a comma or the closing bracket, found {got}")
+    return true }
+  j.at += 1
+  if __j_peek(mut j) == c { __j_fail(mut j, "there is an extra comma at the end") }
+  j.err.len() > 0
+}
+fn __j_hex(s: str, at: i32) -> u32 {
+  var v: u32 = 0
+  for i in at..at + 4 { if i >= s.len() { return 0 }
+    let c = u32(s[i])
+    v = v * 16 + (if c >= 97 { c - 87 } else { if c >= 65 { c - 55 } else { c - 48 } }) }
+  v
+}
+fn __utf8(c: u32) -> str {
+  var b: [u8] = []
+  if c < 0x80 { b.push(u8(c)) } else { if c < 0x800 { b.push(u8(0xc0 | (c >> 6)))
+      b.push(u8(0x80 | (c & 63))) } else { if c < 0x10000 { b.push(u8(0xe0 | (c >> 12)))
+        b.push(u8(0x80 | ((c >> 6) & 63)))
+        b.push(u8(0x80 | (c & 63))) } else { b.push(u8(0xf0 | (c >> 18)))
+        b.push(u8(0x80 | ((c >> 12) & 63)))
+        b.push(u8(0x80 | ((c >> 6) & 63)))
+        b.push(u8(0x80 | (c & 63))) } } }
+  text(b)
+}
+fn __j_str(mut j: __Json) -> str? {
+  if __j_peek(mut j) != '"' { let got = __j_what(mut j)
+    __j_fail(mut j, "expected text, found {got}")
+    return None }
+  j.at += 1
+  var out = ""
+  var from = j.at
+  while j.at < j.s.len() {
+    let c = j.s[j.at]
+    if c == '"' { out += j.s[from..j.at]
+      j.at += 1
+      return Some(out) }
+    if c != '\\' { j.at += 1
+      continue }
+    out += j.s[from..j.at]
+    let e = if j.at + 1 < j.s.len() { j.s[j.at + 1] } else { ' ' }
+    j.at += 2
+    if e == 'n' { out += "\n" } else { if e == 't' { out += "\t" } else { if e == 'r' { out += "\r" } else {
+          if e == 'b' { out += __utf8(8) } else { if e == 'f' { out += __utf8(12) } else { if e == 'u' {
+                var cp = __j_hex(j.s, j.at)
+                j.at += 4
+                if cp >= 0xd800 && cp < 0xdc00 { cp = 0x10000 + ((cp - 0xd800) << 10) + (__j_hex(j.s, j.at + 2) - 0xdc00)
+                  j.at += 6 }
+                out += __utf8(cp)
+              } else { out += j.s[j.at - 1..min(j.at, j.s.len())] } } } } } }
+    from = j.at
+  }
+  __j_fail(mut j, "this text is never closed")
+  None
+}
+fn __j_word(mut j: __Json, w: str) -> bool {
+  let _c = __j_peek(mut j)
+  if __at(j.s, j.at, w) { j.at += w.len()
+    true } else { false }
+}
+fn __j_numtext(mut j: __Json) -> str? {
+  let c = __j_peek(mut j)
+  let from = j.at
+  if c == '-' || (c >= '0' && c <= '9') {
+    while j.at < j.s.len() { let d = j.s[j.at]
+      if (d >= '0' && d <= '9') || d == '-' || d == '+' || d == '.' || d == 'e' || d == 'E' { j.at += 1 } else { break } }
+    return Some(j.s[from..j.at])
+  }
+  let got = __j_what(mut j)
+  __j_fail(mut j, "expected a number, found {got}")
+  None
+}
+fn __j_bool(mut j: __Json) -> bool? {
+  if __j_word(mut j, "true") { return Some(true) }
+  if __j_word(mut j, "false") { return Some(false) }
+  let got = __j_what(mut j)
+  __j_fail(mut j, "expected true or false, found {got}")
+  None
+}
+fn __j_f64(mut j: __Json) -> f64? {
+  let t = __j_numtext(mut j)?
+  let v = parse_float(t)
+  if v.is_none() { __j_fail(mut j, "`{t}` isn't a number") }
+  v
+}
+fn __j_f32(mut j: __Json) -> f32? = Some(f32(__j_f64(mut j)?))
+fn __j_whole(mut j: __Json, lo: i64, hi: i64) -> i64? {
+  let t = __j_numtext(mut j)?
+  let neg = t[0] == '-'
+  var v: i64 = 0
+  var ok = t.len() > (if neg { 1 } else { 0 })
+  for i in (if neg { 1 } else { 0 })..t.len() {
+    let c = t[i]
+    if c < '0' || c > '9' || v > 922337203685477579 { ok = false
+      break }
+    v = v * 10 + i64(c - '0')
+  }
+  if !ok { let f = parse_float(t) ?? 0.5
+    if f == floor(f) && abs(f) < 9e18 { v = abs(i64(f))
+      ok = true } }
+  if neg { v = -v }
+  if !ok { __j_fail(mut j, "`{t}` isn't a whole number")
+    return None }
+  if v < lo || v > hi { __j_fail(mut j, "{t} is too large here")
+    return None }
+  Some(v)
+}
+fn __j_i32(mut j: __Json) -> i32? = Some(i32(__j_whole(mut j, -2147483648, 2147483647)?))
+fn __j_i64(mut j: __Json) -> i64? = __j_whole(mut j, -9223372036854775807, 9223372036854775807)
+fn __j_u8(mut j: __Json) -> u8? = Some(u8(__j_whole(mut j, 0, 255)?))
+fn __j_u32(mut j: __Json) -> u32? = Some(u32(__j_whole(mut j, 0, 4294967295)?))
+fn __j_u64(mut j: __Json) -> u64? = Some(u64(__j_whole(mut j, 0, 9223372036854775807)?))
+fn __j_vec2(mut j: __Json) -> vec2? { let v = __j_floats(mut j, 2)?
+  Some(vec2(v[0], v[1])) }
+fn __j_vec3(mut j: __Json) -> vec3? { let v = __j_floats(mut j, 3)?
+  Some(vec3(v[0], v[1], v[2])) }
+fn __j_vec4(mut j: __Json) -> vec4? { let v = __j_floats(mut j, 4)?
+  Some(vec4(v[0], v[1], v[2], v[3])) }
+fn __j_floats(mut j: __Json, n: i32) -> [f32]? {
+  let v: [f32] = __jget(mut j)?
+  if v.len() != n { __j_fail(mut j, "expected {n} numbers, found {v.len()}")
+    return None }
+  Some(v)
+}
+fn __j_list<T>(mut j: __Json) -> [T]? {
+  __j_open(mut j, '[')?
+  var out: [T] = []
+  while !__j_shut(mut j, ']') { out.push(__jget(mut j)?) }
+  if j.err.len() > 0 { None } else { Some(out) }
+}
+fn __j_option<T>(mut j: __Json) -> T?? {
+  if __j_word(mut j, "null") { return Some(None) }
+  Some(Some(__jget(mut j)?))
+}
+fn __j_key(mut j: __Json) -> str? {
+  let k = __j_str(mut j)?
+  if __j_peek(mut j) != ':' { __j_fail(mut j, "expected `:` after \"{k}\"")
+    return None }
+  j.at += 1
+  Some(k)
+}
+fn __j_map<V>(mut j: __Json) -> Map<str, V>? {
+  __j_open(mut j, '\{')?
+  var m: Map<str, V> = Map()
+  while !__j_shut(mut j, '}') { let k = __j_key(mut j)?
+    m.set(k, __jget(mut j)?) }
+  if j.err.len() > 0 { None } else { Some(m) }
+}
+fn __j_pairs<K, V>(mut j: __Json) -> Map<K, V>? {
+  let ps: [(K, V)] = __jget(mut j)?
+  var m: Map<K, V> = Map()
+  for (k, v) in ps { m.set(k, v) }
+  Some(m)
+}
+fn __j_need<T>(mut j: __Json, v: T?, name: str) -> T? {
+  if v.is_none() { __j_fail(mut j, "`{name}` is missing") }
+  v
+}
+fn __j_next(mut j: __Json) -> bool? {
+  if __j_shut(mut j, ']') { __j_fail(mut j, "this list is too short")
+    return None }
+  Some(true)
+}
+fn __j_end(mut j: __Json, c: u8) -> bool? {
+  if __j_shut(mut j, c) && j.err.len() == 0 { return Some(true) }
+  __j_fail(mut j, "there are too many values here")
+  None
+}
+// The name of an enum variant: "Red", or \{"Rgb": ...} when it holds values.
+fn __j_tag(mut j: __Json) -> (str, bool)? {
+  if __j_peek(mut j) == '"' { return Some((__j_str(mut j)?, false)) }
+  __j_open(mut j, '\{')?
+  j.fresh = false
+  Some((__j_key(mut j)?, true))
+}
+fn __j_any(mut j: __Json) -> Json? {
+  let c = __j_peek(mut j)
+  if c == '"' { return Some(Text(__j_str(mut j)?)) }
+  if c == '[' { return Some(List(__j_list(mut j)?)) }
+  if c == '\{' { return Some(Object(__j_map(mut j)?)) }
+  if __j_word(mut j, "null") { return Some(Null) }
+  if c == 't' || c == 'f' { return Some(Bool(__j_bool(mut j)?)) }
+  Some(Num(__j_f64(mut j)?))
+}
+fn __j_skip(mut j: __Json) -> bool? { let _v = __j_any(mut j)?
+  Some(true) }

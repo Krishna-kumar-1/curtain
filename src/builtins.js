@@ -1,7 +1,7 @@
 // Functions the compiler knows by name because they need more than a normal
 // signature can say: any-type arguments, growing lists, parallel maps, gradients.
 // Everything else lives in std/*.ctn and is written in Curtain itself.
-import { T, arr, vecT, heap, show } from './types.js';
+import { T, arr, vecT, heap, show, isTuple } from './types.js';
 import { K, fxOf } from './lower.js';
 
 const isArr = (t) => t.k === 'arr';
@@ -41,6 +41,97 @@ const listPlace = (c, x, name) => {
   return p;
 };
 const num = (e) => e.t.num || e.t.vec;
+
+// ---- JSON: one small reader and writer per type, written on demand ----
+const q = (s) => `"${s.replace(/[\\"{}]/g, '\\$&')}"`;
+const std = (c, name, args, tok, exp) =>
+  c.resolveCall(
+    c.ck.fns.get(name).filter((d) => d.std),
+    name,
+    args.map((e) => ({ e, pre: true, mut: true })),
+    tok,
+    exp,
+  );
+const jsonKind = (t) =>
+  t.k === 'arr'
+    ? 'list'
+    : t.k !== 'struct'
+      ? 'plain'
+      : t.decl?.std && ['Option', 'Json'].includes(t.name)
+        ? { Option: 'option', Json: 'any' }[t.name]
+        : t.decl?.std && t.name === 'Map'
+          ? t.args[0] === T.str
+            ? 'map'
+            : 'pairs'
+          : 'own';
+const jsonWriter = (t) => {
+  const o = [`fn __put(mut out: str, v: ${show(t)}) {`];
+  if (isTuple(t)) {
+    t.fields.forEach((f, i) => o.push(`out += "${i ? ',' : '['}"`, `__jput(mut out, v.${i})`));
+    o.push('out += "]"');
+  } else if (!t.variants) {
+    if (!t.fields.length) o.push('let _ = v', 'out += "\\{"');
+    t.fields.forEach((f, i) =>
+      o.push(`out += ${q((i ? ',' : '{') + JSON.stringify(f.name) + ':')}`, `__jput(mut out, v.${f.name})`),
+    );
+    o.push('out += "}"');
+  } else {
+    o.push('match v {');
+    for (const v of t.variants) {
+      const ns = v.ts.map((_, i) => 'x' + i);
+      if (!ns.length) o.push(`${v.name} => { out += ${q(JSON.stringify(v.name))} }`);
+      else
+        o.push(
+          `${v.name}(${ns.join(', ')}) => { out += ${q('{' + JSON.stringify(v.name) + ':' + (ns.length > 1 ? '[' : ''))}`,
+          ...ns.flatMap((n, i) => [...(i ? ['out += ","'] : []), `__jput(mut out, ${n})`]),
+          `out += "${ns.length > 1 ? ']' : ''}}" }`,
+        );
+    }
+    o.push('}');
+  }
+  return [...o, '}'].join('\n');
+};
+const jsonReader = (t) => {
+  const o = [`fn __get(mut j: __Json) -> ${show(t)}? {`];
+  if (isTuple(t)) {
+    o.push(`__j_open(mut j, '[')?`);
+    t.fields.forEach((f, i) => o.push('__j_next(mut j)?', `let x${i}: ${show(f.t)} = __jget(mut j)?`));
+    o.push(`__j_end(mut j, ']')?`, `Some((${t.fields.map((_, i) => 'x' + i).join(', ')}))`);
+  } else if (!t.variants) {
+    const opt = (f) => !f.def && f.t.name === 'Option';
+    t.fields.forEach((f, i) => o.push(`var x${i}: ${show(f.t)}? = None`));
+    o.push(`__j_open(mut j, '\\{')?`, `while !__j_shut(mut j, '}') {`, 'let k = __j_key(mut j)?');
+    t.fields.forEach((f, i) =>
+      o.push(`if k == ${q(f.name)} { x${i} = Some(__jget(mut j)?)`, 'continue }'),
+    );
+    o.push('__j_skip(mut j)?', '}', 'if j.err.len() > 0 { return None }');
+    const given = t.fields
+      .map((f, i) =>
+        f.def ? null : `${f.name}: ${opt(f) ? `x${i} ?? None` : `__j_need(mut j, x${i}, ${q(f.name)})?`}`,
+      )
+      .filter(Boolean);
+    const defs = t.fields.map((f, i) => [f, i]).filter(([f]) => f.def);
+    o.push(`${defs.length ? 'var' : 'let'} out: ${show(t)} = ${t.name}(${given.join(', ')})`);
+    for (const [f, i] of defs) o.push(`match x${i} { Some(v) => { out.${f.name} = v }`, 'None => {} }');
+    o.push('Some(out)');
+  } else {
+    o.push('let (name, full) = __j_tag(mut j)?');
+    for (const v of t.variants) {
+      const n = v.ts.length;
+      o.push(`if ${n ? '' : '!'}full && name == ${q(v.name)} {`);
+      if (n > 1) o.push(`__j_open(mut j, '[')?`);
+      v.ts.forEach((x, i) => o.push(...(n > 1 ? ['__j_next(mut j)?'] : []), `let x${i}: ${show(x)} = __jget(mut j)?`));
+      if (n > 1) o.push(`__j_end(mut j, ']')?`);
+      if (n) o.push(`__j_end(mut j, '}')?`);
+      o.push(`return Some(${t.name}.${v.name}${n ? `(${v.ts.map((_, i) => 'x' + i).join(', ')})` : ''})`, '}');
+    }
+    o.push(
+      `__j_fail(mut j, "\`{name}\` isn't one of ${t.variants.map((v) => v.name).join(', ')}")`,
+      'None',
+    );
+  }
+  return [...o, '}'].join('\n');
+};
 
 const math1 = (name, ints) => ({
   fits: (t) => t.num || !!t.vec,
@@ -324,6 +415,48 @@ export const BUILTINS = {
   abs: math1('abs', true),
   min: math2('min'),
   max: math2('max'),
+  __jput: {
+    mut: true,
+    go(c, a, tok) {
+      const p = place(c, a[0], 'to_json');
+      const v = c.borrow(c.dflt(get(c, a[1])));
+      const k = jsonKind(v.t);
+      if (k !== 'own') return std(c, k === 'plain' ? '__j_put' : '__j_put_' + k, [p, v], tok);
+      const d = c.ck.gen('to_json ' + v.t.key, () => jsonWriter(v.t));
+      return c.resolveCall(
+        [d],
+        'to_json',
+        [
+          { e: p, pre: true, mut: true },
+          { e: v, pre: true },
+        ],
+        tok,
+      );
+    },
+  },
+  __jget: {
+    mut: true,
+    gives: 'Option',
+    go(c, a, tok, exp) {
+      const p = place(c, a[0], 'from_json');
+      if (exp?.name !== 'Option') throw c.err('E061', "can't tell what type to read here", tok);
+      const t = exp.args[0];
+      const k = jsonKind(t);
+      if (k !== 'own') return std(c, '__j_' + (k === 'plain' ? t.k : k), [p], tok, exp);
+      const d = c.ck.gen('from_json ' + t.key, () => jsonReader(t));
+      return c.resolveCall([d], 'from_json', [{ e: p, pre: true, mut: true }], tok, exp);
+    },
+  },
+  __unix: {
+    go(c, a, tok) {
+      return c.intr('unix', [], T.f64, tok, 1);
+    },
+  },
+  __zone: {
+    go(c, a, tok) {
+      return c.intr('zone', [], T.i32, tok, 1);
+    },
+  },
   now: {
     go(c, a, tok) {
       return c.intr('now', [], T.f64, tok, 1);

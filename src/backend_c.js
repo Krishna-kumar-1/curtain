@@ -310,6 +310,10 @@ export function emitC(prog, opt = {}) {
         return `panic_str(${ex(a[0])}, ${at(e.tok)})`;
       case 'now':
         return 'io_now()';
+      case 'unix':
+        return 'io_unix()';
+      case 'zone':
+        return 'io_zone()';
       case 'str2f':
         return `str2f(${ex(a[0])})`;
       case 'read_file':

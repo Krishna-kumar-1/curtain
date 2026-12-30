@@ -49,6 +49,10 @@ export function heap(t) {
   return (t.heap = t.fields.some((f) => heap(f.t)));
 }
 
+// `(a, b)` is a struct called Tuple2 whose fields are named 0 and 1.
+export const isMap = (t) => t.name === 'Map' && !!t.decl?.std;
+export const isTuple = (t) => t.k === 'struct' && /^Tuple[234]$/.test(t.name);
+
 export function show(t) {
   if (!t) return '?';
   switch (t.k) {
@@ -61,7 +65,9 @@ export function show(t) {
     case 'struct':
       return t.name === 'Option'
         ? show(t.args[0]) + '?'
-        : t.name === 'Var'
+        : isTuple(t)
+          ? `(${t.args.map(show).join(', ')})`
+          : t.name === 'Var'
           ? 'f32'
           : t.args.length
             ? `${t.name}<${t.args.map(show).join(', ')}>`

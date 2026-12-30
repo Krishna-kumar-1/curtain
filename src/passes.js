@@ -87,6 +87,8 @@ const IO = new Set([
   'write_file',
   'read_line',
   'now',
+  'unix',
+  'zone',
   'arg',
   'arg_count',
 ]);
