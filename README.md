@@ -82,3 +82,7 @@ Best of five runs on 2 cores of an Intel Xeon Processor @ 2.10GHz. C with Clang 
 ## Status
 
 Version 0.1. The language will change. Don't use it yet for anything that has to be secure or can't fail. MIT licence.
+
+---
+
+Created by Krishna Kumar.
