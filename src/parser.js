@@ -63,8 +63,10 @@ class Parser {
 
   // ---- declarations ----
   decl() {
-    const t = this.t;
-    if (t.k === 'kw') switch (t.v) {
+    const t = this.t; const nx = this.peek();
+    // `film`, `test` and `op` are only special here, so they stay free as ordinary names.
+    const soft = t.k === 'id' && ((t.v === 'film' && (nx.k === 'str' || nx.v === '{')) || (t.v === 'test' && nx.k === 'str') || (t.v === 'op' && nx.k === 'op'));
+    if (t.k === 'kw' || soft) switch (t.v) {
       case 'use': {
         this.i++;
         if (this.t.k === 'str') { this.i++; return { k: 'use', tok: t, path: this.prev.v[0].s, at: this.prev }; }

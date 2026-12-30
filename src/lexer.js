@@ -3,7 +3,7 @@
 import { Diag } from './diag.js';
 
 export const KEYWORDS = new Set(['fn', 'let', 'var', 'const', 'struct', 'enum', 'if', 'else', 'while', 'for', 'in', 'match',
-  'return', 'break', 'continue', 'true', 'false', 'use', 'mut', 'op', 'test', 'film', 'assert']);
+  'return', 'break', 'continue', 'true', 'false', 'use', 'mut', 'assert']);
 
 // Unit suffixes turn into plain numbers, so `45deg` is radians and `250ms` is seconds.
 export const UNITS = { deg: Math.PI / 180, turn: 2 * Math.PI, s: 1, ms: 0.001, fps: 1, hz: 1, khz: 1000, px: 1, bpm: 1 / 60 };

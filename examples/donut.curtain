@@ -1,0 +1,23 @@
+// A glazed donut with sprinkles. Blender's famous first lesson, in one small file.
+use film
+
+film "Donut" { size: 1280x720, fps: 30, length: 6s }
+
+fn camera(t: f32) -> Camera = orbit(radius: 5.2, angle: t * 60deg, height: 3.0, lens: 36deg)
+
+fn world(p: vec3, t: f32) -> Surf {
+  let dough = torus(p - vec3(0, 0.45, 0), 1.1, 0.5) + 0.02 * noise(p * 4.0)
+  let drip = 0.12 * sin(atan2(p.z, p.x) * 7.0) + 0.06 * sin(atan2(p.z, p.x) * 13.0)
+  let glaze = max(torus(p - vec3(0, 0.47, 0), 1.1, 0.53), 0.42 + drip - p.y)
+  let table = ground(p).paint(rgb(0xf3ead9), rough: 0.5)
+  table | dough.paint(rgb(0xc98a4b), rough: 0.8) | glaze.paint(rgb(0xff5fa2), rough: 0.25, coat: 1.0) | sprinkles(p)
+}
+
+fn sprinkles(p: vec3) -> Surf {
+  let q = ring(p, 26.0)
+  let id = floor(atan2(p.z, p.x) / TAU * 26.0 + 0.5)
+  let a = (rand(id + 40.0) - 0.5) * 1.6
+  let c = vec3(1.1 + sin(a) * 0.54, 0.47 + cos(a) * 0.54, 0)
+  let dir = normalize(vec3(cos(id * 5.0) * 0.3, 0.1, sin(id * 5.0)))
+  capsule(q, c - dir * 0.07, c + dir * 0.07, 0.028).paint(rainbow(rand(id + 9.0)), rough: 0.35)
+}

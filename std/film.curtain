@@ -1,0 +1,393 @@
+// film: make 3D videos by describing them.
+//
+//   camera(t)    where the camera is at second t        (you write this)
+//   world(p, t)  what is at point p at second t         (you write this)
+//   sky(dir, t)  the light coming from direction dir    (optional)
+//   sun(t)       the main light                         (optional)
+//   lamp(t)      one glowing light inside the scene     (optional)
+//   sound(t)     the sound wave at second t, -1 to 1    (optional)
+//
+// Shapes are distances: `sphere(p, 1.0)` says how far p is from a ball of radius 1.
+
+struct Size { w: i32, h: i32 }
+struct Film { title: str = "Untitled", size: Size = 1280x720, fps: i32 = 30, length: f32 = 5s, samples: i32 = 32 }
+struct Camera { from: vec3, at: vec3 = vec3(0), lens: f32 = 40deg, focus: f32 = 0, blur: f32 = 0 }
+struct Sun { dir: vec3 = vec3(0.5, 0.8, 0.4), color: vec3 = vec3(3.0, 2.8, 2.5), soft: f32 = 0.03 }
+struct Lamp { at: vec3 = vec3(0), color: vec3 = vec3(0), size: f32 = 0.1 }
+struct Mat { color: vec3 = vec3(0.8), rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0 }
+struct Surf { d: f32, mat: Mat = Mat() }
+
+// ---- defaults that your own functions replace ----
+fn sky(dir: vec3, t: f32) -> vec3 = mix(vec3(0.75, 0.82, 0.92), vec3(0.22, 0.42, 0.78), clamp(dir.y * 1.4 + 0.1, 0.0, 1.0))
+fn sun(t: f32) -> Sun = Sun()
+fn lamp(t: f32) -> Lamp = Lamp()
+fn sound(t: f32) -> f32 = 0.0
+
+// ---- shapes ----
+fn sphere(p: vec3, r: f32) -> f32 = length(p) - r
+fn box(p: vec3, size: vec3, round: f32 = 0) -> f32 {
+  let q = abs(p) - size + round
+  length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - round
+}
+fn torus(p: vec3, ring: f32, tube: f32) -> f32 = length(vec2(length(p.xz) - ring, p.y)) - tube
+fn capsule(p: vec3, a: vec3, b: vec3, r: f32) -> f32 {
+  let pa = p - a
+  let ba = b - a
+  length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)) - r
+}
+// A capsule that is r1 thick at a and r2 thick at b.
+fn limb(p: vec3, a: vec3, b: vec3, r1: f32, r2: f32) -> f32 {
+  let pa = p - a
+  let ba = b - a
+  let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)
+  (length(pa - ba * h) - mix(r1, r2, h)) * 0.95
+}
+fn cylinder(p: vec3, r: f32, half: f32, round: f32 = 0) -> f32 {
+  let q = vec2(length(p.xz) - r + round, abs(p.y) - half + round)
+  min(max(q.x, q.y), 0.0) + length(max(q, vec2(0))) - round
+}
+fn cone(p: vec3, r: f32, height: f32) -> f32 {
+  let q = vec2(length(p.xz), p.y)
+  let n = normalize(vec2(height, r))
+  max(dot(q - vec2(r, 0), n), -p.y)
+}
+fn ellipsoid(p: vec3, r: vec3) -> f32 {
+  let k = length(p / r)
+  let g = length(p / (r * r))
+  if g < 1e-6 { -min_of(r) } else { k * (k - 1.0) / g }
+}
+fn ground(p: vec3, height: f32 = 0) -> f32 = p.y - height
+
+// ---- combining ----
+fn paint(d: f32, color: vec3, rough: f32 = 0.6, metal: f32 = 0, glow: f32 = 0, coat: f32 = 0) -> Surf = Surf(d, Mat(color, rough, metal, glow, coat))
+op |(a: Surf, b: Surf) -> Surf = if a.d < b.d { a } else { b }
+op -(a: Surf, hole: f32) -> Surf = Surf(max(a.d, -hole), a.mat)
+op &(a: Surf, keep: f32) -> Surf = Surf(max(a.d, keep), a.mat)
+fn blend(a: f32, b: f32, k: f32) -> f32 {
+  let h = max(k - abs(a - b), 0.0) / k
+  min(a, b) - h * h * k * 0.25
+}
+fn blend(a: Surf, b: Surf, k: f32) -> Surf {
+  let h = clamp(0.5 + 0.5 * (b.d - a.d) / k, 0.0, 1.0)
+  Surf(blend(a.d, b.d, k), Mat(
+    mix(b.mat.color, a.mat.color, h), mix(b.mat.rough, a.mat.rough, h), mix(b.mat.metal, a.mat.metal, h),
+    mix(b.mat.glow, a.mat.glow, h), mix(b.mat.coat, a.mat.coat, h)))
+}
+fn carve(a: f32, hole: f32, k: f32 = 0.05) -> f32 = -blend(-a, hole, k)
+
+// ---- moving space ----
+fn spin_x(p: vec3, a: f32) -> vec3 { let q = rotate(p.yz, -a)
+  vec3(p.x, q.x, q.y) }
+fn spin_y(p: vec3, a: f32) -> vec3 { let q = rotate(p.zx, -a)
+  vec3(q.y, p.y, q.x) }
+fn spin_z(p: vec3, a: f32) -> vec3 { let q = rotate(p.xy, -a)
+  vec3(q.x, q.y, p.z) }
+fn tile(x: f32, every: f32) -> f32 = x - every * floor(x / every + 0.5)
+fn tile_id(x: f32, every: f32) -> f32 = floor(x / every + 0.5)
+fn mirror_x(p: vec3) -> vec3 = vec3(abs(p.x), p.y, p.z)
+fn ring(p: vec3, count: f32) -> vec3 { let step = TAU / count
+  let a = atan2(p.z, p.x)
+  spin_y(p, -floor(a / step + 0.5) * step) }
+
+// ---- noise ----
+fn rand(p: vec3) -> f32 {
+  let h = hash(hash(hash(i32(floor(p.x))) ^ u32(i32(floor(p.y)))) ^ u32(i32(floor(p.z))))
+  f32(h >> 8) * 5.9604645e-8
+}
+fn rand(x: f32) -> f32 = f32(hash(i32(floor(x))) >> 8) * 5.9604645e-8
+fn noise(p: vec3) -> f32 {
+  let i = floor(p)
+  let f = p - i
+  let u = f * f * (3.0 - 2.0 * f)
+  let a = mix(mix(rand(i), rand(i + vec3(1, 0, 0)), u.x), mix(rand(i + vec3(0, 1, 0)), rand(i + vec3(1, 1, 0)), u.x), u.y)
+  let b = mix(mix(rand(i + vec3(0, 0, 1)), rand(i + vec3(1, 0, 1)), u.x), mix(rand(i + vec3(0, 1, 1)), rand(i + vec3(1, 1, 1)), u.x), u.y)
+  mix(a, b, u.z)
+}
+fn fbm(p: vec3, layers: i32 = 4) -> f32 {
+  var sum = 0.0
+  var amp = 0.5
+  var q = p
+  for _ in 0..layers { sum += amp * noise(q)
+    q = q * 2.03 + vec3(17.1, 3.7, 9.2)
+    amp *= 0.5 }
+  sum
+}
+
+// ---- colour ----
+fn rgb(hex: i32) -> vec3 {
+  let c = vec3(f32((hex >> 16) & 255), f32((hex >> 8) & 255), f32(hex & 255)) / 255.0
+  c * c * (c * 0.305306 + 0.682171) + c * 0.012522878
+}
+fn rainbow(x: f32) -> vec3 = 0.5 + 0.5 * cos(TAU * (vec3(x) + vec3(0.0, 0.33, 0.67)))
+
+// ---- timing ----
+fn ease(x: f32) -> f32 { let u = clamp(x, 0.0, 1.0)
+  u * u * (3.0 - 2.0 * u) }
+fn ease_in(x: f32) -> f32 { let u = clamp(x, 0.0, 1.0)
+  u * u * u }
+fn ease_out(x: f32) -> f32 { let u = 1.0 - clamp(x, 0.0, 1.0)
+  1.0 - u * u * u }
+// 0 before second a, 1 after second b, smooth in between.
+fn during(t: f32, a: f32, b: f32) -> f32 = ease((t - a) / (b - a))
+fn bounce(x: f32) -> f32 {
+  let u = clamp(x, 0.0, 1.0)
+  1.0 - exp(-6.0 * u) * abs(cos(u * 14.0)) * (1.0 - u)
+}
+fn orbit(at: vec3 = vec3(0), radius: f32 = 6, angle: f32 = 0, height: f32 = 2, lens: f32 = 40deg, blur: f32 = 0) -> Camera =
+  Camera(at + vec3(sin(angle) * radius, height, cos(angle) * radius), at, lens, 0, blur)
+
+// ---- sound helpers ----
+fn tone(t: f32, hz: f32) -> f32 = sin(TAU * fract(t * hz))
+fn note(n: f32) -> f32 = 440.0 * exp((n - 69.0) / 12.0 * 0.69314718)
+fn pluck(t: f32, start: f32, hz: f32, decay: f32 = 4) -> f32 {
+  let u = t - start
+  if u < 0.0 { return 0.0 }
+  (tone(u, hz) + 0.4 * tone(u, hz * 2.0) + 0.15 * tone(u, hz * 3.0)) * exp(-decay * u) * min(u * 200.0, 1.0)
+}
+fn hiss(t: f32) -> f32 = rand(t * 48000.0) * 2.0 - 1.0
+
+// ================= the renderer =================
+const FAR = 80.0
+
+fn __march(o: vec3, d: vec3, t: f32, start: f32) -> f32 {
+  var s = start
+  for _ in 0..140 {
+    let h = world(o + d * s, t).d
+    if abs(h) < 0.0004 * s + 0.0001 { return s }
+    s += h
+    if s > FAR { return -1.0 }
+  }
+  if s < FAR * 0.5 { s } else { -1.0 }
+}
+fn __normal(p: vec3, t: f32, e: f32) -> vec3 {
+  let a = vec3(1, -1, -1)
+  let b = vec3(-1, -1, 1)
+  let c = vec3(-1, 1, -1)
+  let d = vec3(1, 1, 1)
+  normalize(a * world(p + a * e, t).d + b * world(p + b * e, t).d + c * world(p + c * e, t).d + d * world(p + d * e, t).d)
+}
+fn __shadow(p: vec3, d: vec3, t: f32, far: f32, soft: f32) -> f32 {
+  var k = 1.0
+  var s = 0.02
+  for _ in 0..48 {
+    let h = world(p + d * s, t).d
+    if h < 0.0005 { return 0.0 }
+    k = min(k, h / (s * soft))
+    s += clamp(h, 0.02, 0.6)
+    if s > far { break }
+  }
+  let u = clamp(k, 0.0, 1.0)
+  u * u * (3.0 - 2.0 * u)
+}
+fn __open(p: vec3, n: vec3, t: f32) -> f32 {
+  var o = 0.0
+  var w = 1.0
+  for i in 0..4 { let h = 0.03 + 0.14 * f32(i)
+    o += (h - world(p + n * h, t).d) * w
+    w *= 0.7 }
+  clamp(1.0 - 1.5 * o, 0.0, 1.0)
+}
+fn __lobe(n: vec3, h: vec3, rough: f32) -> f32 {
+  let a = max(rough * rough, 0.003)
+  let c = max(dot(n, h), 0.0)
+  let k = c * c * (a * a - 1.0) + 1.0
+  a * a / (3.14159265 * k * k)
+}
+// Direct light from one lamp or sun, diffuse plus highlight.
+fn __lit(m: Mat, n: vec3, v: vec3, l: vec3) -> vec3 {
+  let nl = max(dot(n, l), 0.0)
+  if nl <= 0.0 { return vec3(0) }
+  let h = normalize(l + v)
+  let f0 = mix(vec3(0.04), m.color, m.metal)
+  let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0)
+  let g = 0.25 / max(mix(max(dot(n, v), 0.05) * nl, 1.0, m.rough * m.rough), 0.05)
+  let coat = m.coat * __lobe(n, h, 0.12) * 0.04 * 0.25
+  (m.color * (1.0 - m.metal) * 0.3183 * (1.0 - f) + f * min(__lobe(n, h, m.rough), 60.0) * g + coat) * nl
+}
+fn __haze(c: vec3, d: vec3, s: f32, t: f32) -> vec3 = mix(sky(vec3(d.x, abs(d.y) * 0.3 + 0.02, d.z), t), c, exp(-s * s * 0.0006))
+
+// Fast look: one ray, soft shadows, open-sky light and one mirror bounce.
+fn __shade(o: vec3, d: vec3, s: f32, t: f32) -> vec3 {
+  let p = o + d * s
+  let n = __normal(p, t, 0.0005 * s + 0.0003)
+  let m = world(p, t).mat
+  let l = sun(t)
+  let ld = normalize(l.dir)
+  let open = __open(p, n, t)
+  let q = p + n * (0.002 + 0.0006 * s)
+  var c = m.color * m.glow
+  if dot(n, ld) > 0.0 && max_of(l.color) > 0.0 { c += __lit(m, n, -d, ld) * l.color * __shadow(q, ld, t, 20.0, max(l.soft, 0.01) * 2.0) }
+  let lp = lamp(t)
+  if max_of(lp.color) > 0.0 {
+    let v = lp.at - p
+    let r = length(v)
+    c += __lit(m, n, -d, v / r) * lp.color / max(r * r, 0.01) * __shadow(q, v / r, t, r - lp.size * 1.5, 0.12)
+  }
+  let up = sky(normalize(n + vec3(0, 0.4, 0)), t)
+  c + m.color * (1.0 - m.metal) * up * open * 0.75
+}
+fn __quick(o: vec3, d: vec3, t: f32) -> vec3 {
+  let s = __march(o, d, t, 0.02)
+  if s < 0.0 { return sky(d, t) }
+  let p = o + d * s
+  let n = __normal(p, t, 0.0005 * s + 0.0003)
+  let m = world(p, t).mat
+  var c = __shade(o, d, s, t)
+  let f0 = mix(vec3(0.04), m.color, m.metal)
+  let f = f0 + (max(vec3(1.0 - m.rough), f0) - f0) * pow(1.0 - max(-dot(n, d), 0.0), 5.0)
+  let gloss = (1.0 - m.rough) * (1.0 - m.rough)
+  let r = reflect(d, n)
+  let q = p + n * (0.003 + 0.001 * s)
+  if gloss > 0.04 || m.metal > 0.3 || m.coat > 0.1 {
+    let s2 = __march(q, r, t, 0.02)
+    let seen = if s2 < 0.0 { sky(r, t) } else { __shade(q, r, s2, t) }
+    let soft = mix(sky(n, t), seen, mix(gloss, 1.0, 0.35))
+    c += soft * mix(f * mix(gloss, 1.0, m.metal), vec3(1), m.coat * (0.04 + 0.5 * pow(1.0 - max(-dot(n, d), 0.0), 5.0)))
+  } else { c += sky(r, t) * f * 0.25 }
+  __haze(c, d, s, t)
+}
+
+// Film look: follows light as it bounces around, many random paths per pixel.
+fn __rnd(mut s: u32) -> f32 { s = s * 747796405 + 2891336453
+  f32(hash(s) >> 8) * 5.9604645e-8 }
+fn __around(n: vec3, a: f32, z: f32) -> vec3 {
+  let r = sqrt(max(0.0, 1.0 - z * z))
+  let up = if abs(n.y) < 0.99 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }
+  let u = normalize(cross(up, n))
+  let v = cross(n, u)
+  u * (r * cos(a)) + v * (r * sin(a)) + n * z
+}
+fn __clear(p: vec3, d: vec3, t: f32, far: f32) -> f32 { let s = __march(p, d, t, 0.01)
+  if s < 0.0 || s > far { 1.0 } else { 0.0 } }
+fn __path(from: vec3, dir: vec3, t: f32, mut seed: u32) -> vec3 {
+  var o = from
+  var d = dir
+  var c = vec3(0)
+  var w = vec3(1)
+  let l = sun(t)
+  let ld = normalize(l.dir)
+  let lp = lamp(t)
+  var first = 0.0
+  for b in 0..4 {
+    let s = __march(o, d, t, 0.02)
+    if s < 0.0 { c += w * sky(d, t)
+      break }
+    if b == 0 { first = s }
+    let p = o + d * s
+    let n = __normal(p, t, 0.0005 * s + 0.0003)
+    let m = world(p, t).mat
+    c += w * m.color * m.glow
+    let q = p + n * (0.002 + 0.0006 * s)
+    if max_of(l.color) > 0.0 {
+      let a = __rnd(mut seed) * TAU
+      let z = 1.0 - __rnd(mut seed) * l.soft * l.soft * 0.5
+      let sd = __around(ld, a, z)
+      if dot(n, sd) > 0.0 { c += w * __lit(m, n, -d, sd) * l.color * __clear(q, sd, t, FAR) }
+    }
+    if max_of(lp.color) > 0.0 {
+      let a = __rnd(mut seed) * TAU
+      let z = __rnd(mut seed) * 2.0 - 1.0
+      let v = lp.at + __around(vec3(0, 1, 0), a, z) * lp.size - p
+      let r = length(v)
+      if dot(n, v) > 0.0 { c += w * __lit(m, n, -d, v / r) * lp.color / max(r * r, 0.02) * __clear(q, v / r, t, r - lp.size * 1.6) }
+    }
+    // Choose the next direction: a mirror-like bounce or a soft one.
+    let f0 = mix(vec3(0.04), m.color, m.metal)
+    let f = f0 + (1.0 - f0) * pow(1.0 - max(-dot(n, d), 0.0), 5.0) * (1.0 - m.rough * 0.8)
+    let shine = clamp(max_of(f) + m.coat * 0.1, 0.05, 0.95)
+    let u1 = __rnd(mut seed)
+    let u2 = __rnd(mut seed)
+    if __rnd(mut seed) < shine || m.metal > 0.95 {
+      let rough = if m.coat > 0.0 && __rnd(mut seed) < 0.5 { 0.08 } else { m.rough }
+      let a2 = rough * rough * rough * rough
+      let z = sqrt((1.0 - u1) / (1.0 + (a2 - 1.0) * u1))
+      let h = __around(n, u2 * TAU, z)
+      d = reflect(d, h)
+      if dot(d, n) <= 0.0 { break }
+      w = w * f / (if m.metal > 0.95 { 1.0 } else { shine })
+    } else {
+      d = __around(n, u2 * TAU, sqrt(1.0 - u1))
+      w = w * m.color * (1.0 - m.metal) / (1.0 - shine)
+    }
+    o = q
+    if b > 1 { let keep = clamp(max_of(w), 0.05, 1.0)
+      if __rnd(mut seed) > keep { break }
+      w = w / keep }
+  }
+  let safe = min(c, 12.0)
+  if first > 0.0 { __haze(safe, dir, first, t) } else { safe }
+}
+
+fn __ray(px: vec2, res: vec2, c: Camera, lens_a: f32, lens_r: f32) -> vec3 { let uv = (px * 2.0 - res) / res.y * tan(c.lens * 0.5)
+  let f = normalize(c.at - c.from)
+  let r = normalize(cross(f, vec3(0, 1, 0)))
+  let u = cross(r, f)
+  normalize(f + r * uv.x - u * uv.y) }
+fn __grade(c: vec3, px: vec2, res: vec2) -> vec3 {
+  let q = px / res - 0.5
+  let v = c * (1.0 - 0.45 * dot(q, q) * 1.6)
+  let m = (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)
+  pow(clamp(m, 0.0, 1.0), 0.4545)
+}
+// One picture element in linear light. mode 0 is the fast look, mode 1 the film look.
+fn __pixel(px: vec2, res: vec2, t: f32, sample: i32, mode: i32, shutter: f32) -> vec3 {
+  if mode == 0 { let c = camera(t)
+    return __quick(c.from, __ray(px, res, c, 0.0, 0.0), t) }
+  var seed = hash(u32(i32(px.x)) + hash(u32(i32(px.y)) + hash(u32(sample) * 7919 + bits(t))))
+  let time = t + __rnd(mut seed) * shutter
+  let c = camera(time)
+  let d = __ray(px + vec2(__rnd(mut seed) - 0.5, __rnd(mut seed) - 0.5), res, c, 0.0, 0.0)
+  if c.blur <= 0.0 { return __path(c.from, d, time, mut seed) }
+  let f = normalize(c.at - c.from)
+  let dist = if c.focus > 0.0 { c.focus } else { length(c.at - c.from) }
+  let hit = c.from + d * (dist / dot(d, f))
+  let r = normalize(cross(f, vec3(0, 1, 0)))
+  let a = __rnd(mut seed) * TAU
+  let k = sqrt(__rnd(mut seed)) * c.blur
+  let o = c.from + r * (cos(a) * k) + cross(r, f) * (sin(a) * k)
+  __path(o, normalize(hit - o), time, mut seed)
+}
+fn __gpu(px: vec2, res: vec2, t: f32, sample: i32, mode: i32) -> vec3 = __pixel(px, res, t, sample, mode, 0.5 / f32(FILM.fps))
+fn __gpu_grade(c: vec3, px: vec2, res: vec2) -> vec3 = __grade(c, px, res)
+
+// ---- pictures and sound for files ----
+fn __frame(size: Size, t: f32, samples: i32, mode: i32, shutter: f32) -> [u8] {
+  let w = size.w
+  let res = vec2(size.w, size.h)
+  let side = if mode == 0 { max(1, i32(sqrt(f32(samples)) + 0.5)) } else { 1 }
+  let count = if mode == 0 { side * side } else { samples }
+  let img = par_map(size.w * size.h, |i| {
+    let at = vec2(f32(i % w), f32(i / w))
+    var c = vec3(0)
+    for k in 0..count {
+      let px = if mode == 0 { at + (vec2(f32(k % side), f32(k / side)) + 0.5) / f32(side) } else { at + 0.5 }
+      c += __pixel(px, res, t, k, mode, shutter)
+    }
+    __grade(c / f32(count), at, res)
+  })
+  var out: [u8] = []
+  out.reserve(img.len() * 3)
+  for i, c in img {
+    let n = f32(hash(i) >> 24) / 256.0
+    out.push(u8(c.x * 255.0 + n))
+    out.push(u8(c.y * 255.0 + n))
+    out.push(u8(c.z * 255.0 + n))
+  }
+  out
+}
+fn __film_info() { print("film {FILM.size.w} {FILM.size.h} {FILM.fps} {FILM.length} {FILM.samples} {FILM.title}") }
+// args: width height fps samples mode first last
+fn __film_frames() {
+  let a = args().map(|x| parse_int(x) ?? 0)
+  for f in a[5]..a[6] { write_out(__frame(Size(a[0], a[1]), f32(f) / f32(a[2]), a[3], a[4], 0.5 / f32(a[2]))) }
+}
+fn __film_sound() {
+  let n = i32(FILM.length * 48000.0)
+  let wave = par_map(n, |i| sound(f32(i) / 48000.0))
+  var out: [u8] = []
+  out.reserve(n * 2)
+  for v in wave { let s = i32(clamp(v, -1.0, 1.0) * 32767.0)
+    out.push(u8(s & 255))
+    out.push(u8((s >> 8) & 255)) }
+  write_out(out)
+}
