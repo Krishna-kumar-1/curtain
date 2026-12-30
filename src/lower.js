@@ -1009,7 +1009,10 @@ export class Ctx {
     let c,
       detail = null;
     if (s.e.k === 'bin' && ['==', '!=', '<', '<=', '>', '>='].includes(s.e.o)) {
-      let [a, b] = this.seq([() => this.ex(s.e.a), () => this.ex(s.e.b)]);
+      let [a, b] = this.seq([
+        () => this.ex(s.e.a),
+        ([l]) => this.ex(s.e.b, l.t.k === 'struct' || l.t.k === 'arr' ? l.t : undefined),
+      ]);
       [a, b] = this.pair(a, b, s.e.tok);
       a = a.op === 'const' ? a : this.spill({ ...a, stable: false }, 'l');
       b = b.op === 'const' ? b : this.spill({ ...b, stable: false }, 'r');
@@ -1803,7 +1806,7 @@ export class Ctx {
     const pe = !cmp && exp && (exp.num || exp.name === 'Var') ? exp : undefined;
     const [l, r] = this.seq([
       (p) => this.ex(a.a, a.a.k === 'bin' ? pe : undefined),
-      ([p]) => this.ex(a.b, cmp && p.t.k === 'struct' ? p.t : a.b.k === 'bin' ? pe : undefined),
+      ([p]) => this.ex(a.b, cmp && (p.t.k === 'struct' || p.t.k === 'arr') ? p.t : a.b.k === 'bin' ? pe : undefined),
     ]);
     if (!l || !r || l.t === T.void || r.t === T.void)
       throw this.err('E052', "one side doesn't give a value", tok);
@@ -2408,6 +2411,16 @@ export class Ctx {
           throw this.err('E067', `\`${name}\` doesn't change this, so \`mut\` isn't needed`, x.e.tok);
         let w;
         if (p && p.type.k !== 'fnt' && !freeVar(p.type, known)) w = this.ck.resolve(p.type, known, one.d);
+        else if (!p && exp && this.vague(x.e)) {
+          // `from_json(text).unwrap()`: work backwards from the type that is wanted.
+          const n = this.ck.fns.get(x.e.f.name).find((d) => d.tps.length).ret.name;
+          for (const v of via) {
+            const pt = v.d.params[v.m[k]].type;
+            const env = { tv: new Map(), tps: v.d.tps };
+            if (!w && pt.name === n && v.d.ret && this.ck.unify(v.d.ret, exp, env, v.d) >= 0 && !freeVar(pt, env))
+              w = this.ck.resolve(pt, env, v.d);
+          }
+        }
         const e = this.ex(x.e, w);
         if (!e || e.t === T.void) throw this.err('E052', "this doesn't give a value to pass", x.e.tok);
         return learn(k, this.borrow(e));
