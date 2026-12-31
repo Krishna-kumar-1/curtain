@@ -1,6 +1,6 @@
 {
   "name": "curtain-lang",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Curtain: one small compiled language for programs, apps and 3D films",
   "type": "module",
   "bin": {

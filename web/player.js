@@ -1,6 +1,7 @@
 // Plays a Curtain film on the graphics card.
 // * Playing: the fast look, at whatever resolution this device can keep smooth.
-// * Paused: the film look. Light paths keep adding up and get cleaned, so the picture turns photographic.
+// * Paused: one sharp picture, drawn a strip at a time.
+// * With `fineOn`: the film look. Light paths keep adding up until it turns photographic.
 // * Dragging turns the camera.
 const VERT =
   '#version 300 es\nvoid main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }';
@@ -40,7 +41,8 @@ export class FilmPlayer {
     this.t = 0;
     this.look = [0, 0, 0];
     this.playing = false;
-    this.scale = 0.6;
+    this.scale = 0.4;
+    this.fineOn = false;
     this.slow = 0;
     this.raf = 0;
     this.audio = null;
@@ -121,9 +123,58 @@ export class FilmPlayer {
       g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
     }
     this.t = Math.min(this.t, film.info.length);
+    this.fit();
+    this.busy = true;
+    const going = await this.probe();
+    if (this.token !== my || !going) return;
+    this.busy = false;
     this.reset();
     this.on({ busy: null, loaded: true });
     this.kick();
+  }
+  // Time a tiny picture, so the first real frame already has a size this device can manage.
+  async probe() {
+    const my = this.token,
+      g = this.g,
+      px = new Float32Array(4);
+    const go = (w, h) => {
+      const t = performance.now(),
+        x = this.target('probe', w, h);
+      this.pass(this.fast, x, {});
+      g.readPixels(0, 0, 1, 1, g.RGBA, g.FLOAT, px);
+      return performance.now() - t;
+    };
+    // The first drawing is slow, because the driver finishes its own compiling. Wait without holding up the page.
+    this.pass(this.fast, this.target('probe', 16, 9), {});
+    if (!(await this.drawn()) || this.token !== my) return false;
+    const was = this.t;
+    this.t = this.film.info.length / 2;
+    const first = go(16, 9);
+    // Below about a millisecond the clock and the wait for the card say more than the drawing does.
+    this.cost =
+      first > 12 ? first / (16 * 9) : Math.max(0.15, Math.min(go(128, 72), go(128, 72)) - 0.7) / (128 * 72);
+    this.t = was;
+    this.scale = this.room(11, 0.14);
+    this.weak = this.scale < 0.3;
+    // Not even a stamp-sized picture would move.
+    this.stuck = this.cost * this.c.width * this.c.height * 0.0144 > 220;
+    return true;
+  }
+  // Has the card finished everything so far? Asks now and then instead of blocking.
+  async drawn() {
+    const g = this.g,
+      s = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    g.flush();
+    while (g.clientWaitSync(s, 0, 0) === g.TIMEOUT_EXPIRED) {
+      await new Promise((r) => setTimeout(r, 12));
+      if (this.dead || g.isContextLost()) return false;
+    }
+    g.deleteSync(s);
+    return true;
+  }
+  // The largest share of the full size that can be drawn in `ms`.
+  room(ms, least) {
+    return Math.min(1, Math.max(least, Math.sqrt(ms / (this.cost * this.c.width * this.c.height))));
   }
   // A named place to draw into, remade when its size changes. `n` pictures at once.
   target(name, w, h, n = 1, exact = false) {
@@ -221,13 +272,15 @@ export class FilmPlayer {
   reset() {
     this.n = 0;
     this.tile = 0;
+    this.row = 0;
+    this.col = 0;
     this.shown = false;
   }
   fit() {
     const { w, h } = this.film.info;
     const r = this.c.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const W = Math.max(160, Math.min(1920, Math.round((r.width || 640) * dpr)));
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const W = Math.max(160, Math.min(1440, Math.round((r.width || 640) * dpr)));
     const H = this.fill && r.height ? Math.round((W * r.height) / r.width) : Math.round((W * h) / w);
     if (this.c.width !== W || this.c.height !== H) {
       this.c.width = W;
@@ -247,7 +300,7 @@ export class FilmPlayer {
   }
   step(now) {
     this.raf = 0;
-    if (this.dead || !this.film || !this.seen || this.g.isContextLost()) return;
+    if (this.dead || this.busy || !this.film || !this.seen || this.g.isContextLost()) return;
     const dt = this.last ? now - this.last : 16;
     this.last = now;
     const again = () => {
@@ -256,7 +309,7 @@ export class FilmPlayer {
     this.fit();
     const even = (x) => Math.max(16, Math.round(x / 2) * 2);
     const size = (k) => [even(this.c.width * k), even(this.c.height * k)];
-    if (this.playing || this.held) {
+    if (this.playing || (this.held && !this.stuck)) {
       if (this.playing) {
         const live = this.src && this.audio.state === 'running';
         this.t = live
@@ -268,10 +321,18 @@ export class FilmPlayer {
         }
       }
       // Keep it smooth: shrink the picture when frames take too long, grow it back when there is room.
-      this.slow = this.slow * 0.85 + dt * 0.15;
-      if (this.slow > 26 && this.scale > 0.15) {
-        this.scale = Math.max(0.15, this.scale * 0.88);
-        this.slow = 18;
+      this.slow = this.slow * 0.8 + Math.min(dt, 400) * 0.2;
+      const limit = this.weak ? 40 : 24;
+      if (this.slow > limit && this.scale > 0.12) {
+        this.scale = Math.max(0.12, this.scale * Math.max(0.6, Math.sqrt((limit * 0.75) / this.slow)));
+        this.slow = limit * 0.75;
+        this.calm = -60;
+      } else if (this.slow > 110 && (this.late = (this.late || 0) + 1) > 12 && !this.held) {
+        // Even the smallest picture is too much. Show a still instead of freezing the page.
+        this.late = 0;
+        this.on({ tooSlow: true });
+        this.pause();
+        return;
       } else if (this.slow < 17.5 && this.scale < 1 && (this.calm = (this.calm || 0) + 1) > 40) {
         this.scale = Math.min(1, this.scale * 1.12);
         this.calm = 0;
@@ -285,7 +346,7 @@ export class FilmPlayer {
       return;
     }
     if (!this.shown) {
-      const x = this.target('live', ...size(Math.max(0.5, this.scale)));
+      const x = this.target('live', ...size(this.room(90, 0.03)));
       this.pass(this.fast, x, {});
       this.show(x);
       this.shown = true;
@@ -296,7 +357,10 @@ export class FilmPlayer {
       again();
       return;
     }
-    if (this.noFine) return;
+    if (!this.fineOn || this.noFine) {
+      if (this.sharpen()) again();
+      return;
+    }
     if (now - this.rest < 350) {
       again();
       return;
@@ -309,14 +373,36 @@ export class FilmPlayer {
       );
     }
     const max = Math.max(64, this.film.info.samples * 2);
-    if (this.fine.ok && this.n < max) this.refine(size(Math.max(0.6, this.scale)), dt, max);
+    if (this.fine.ok && this.n < max) this.refine(size(this.weak ? 0.5 : Math.max(0.7, this.scale)), dt, max);
     if (this.n < max) again();
+  }
+  // The resting picture again at full size (twice that where it's cheap, which smooths the edges),
+  // a strip per frame so that the page never waits for it. False when it's done.
+  sharpen() {
+    const full = this.cost * this.c.width * this.c.height;
+    const k = full < 60 && this.c.width * this.c.height < 1.1e6 ? 2 : 1;
+    if (this.row === null || full > 9000) return false;
+    const x = this.target('sharp', this.c.width * k, this.c.height * k);
+    // Whole rows where they are cheap, small blocks where they aren't.
+    const room = Math.max(128, 10 / this.cost);
+    const w = room >= x.w * 4 ? x.w : Math.ceil(room / 8),
+      h = w === x.w ? Math.floor(room / x.w) : 8;
+    this.pass(this.fast, x, {}, {}, [this.col, this.row, w, h]);
+    this.col += w;
+    if (this.col >= x.w) {
+      this.col = 0;
+      this.row += h;
+    }
+    if (this.row < x.h) return true;
+    this.row = null;
+    this.show(x);
+    return false;
   }
   refine([w, h], dt, max) {
     // Work in tiles so that weak graphics chips stay responsive.
-    const T = 6;
+    const T = Math.min(48, Math.max(6, Math.ceil(Math.sqrt((this.cost * 3 * w * h) / 30))));
     const set = [this.target('sum0', w, h, 3, true), this.target('sum1', w, h, 3, true)];
-    this.per = Math.min(T * T * 2, Math.max(1, (this.per || 3) * (dt > 40 ? 0.6 : dt < 20 ? 1.15 : 1)));
+    this.per = Math.min(T * T * 2, Math.max(1, (this.per || 1) * (dt > 40 ? 0.6 : dt < 20 ? 1.15 : 1)));
     for (let k = 0; k < Math.round(this.per) && this.n < max; k++) {
       const tw = Math.ceil(w / T),
         th = Math.ceil(h / T);
@@ -347,6 +433,12 @@ export class FilmPlayer {
       this.pass(this.tools.remix, done, { uA: a.tex[0], uC: to.tex[2] });
       this.show(done);
     }
+  }
+  fineLook(on) {
+    this.fineOn = on;
+    this.reset();
+    if (on && this.playing) this.pause();
+    else this.kick();
   }
   startSound() {
     this.stopSound();
@@ -386,6 +478,7 @@ export class FilmPlayer {
   }
   play(silent) {
     if (!this.film) return;
+    if (this.stuck) return this.on({ tooSlow: true });
     this.playing = true;
     if (this.t >= this.film.info.length - 0.02) this.t = 0;
     if (!silent) this.startSound();
@@ -430,6 +523,7 @@ export function dragLook(el, p, tap) {
     if (far < 5) return;
     at = [e.clientX, e.clientY];
     p.look[0] -= dx * 0.007;
+    if (p.turn) p.look[0] = Math.max(-p.turn, Math.min(p.turn, p.look[0]));
     if (e.pointerType !== 'touch') p.look[1] = Math.max(-1.5, Math.min(1.5, p.look[1] + dy * 0.006));
     p.held = true;
     p.reset();
@@ -449,7 +543,7 @@ export function dragLook(el, p, tap) {
 // The player with its buttons, inside any element.
 export function filmView(root, film, o = {}) {
   root.innerHTML =
-    '<div class="cf"><canvas></canvas><div class="cf-busy" role="status"></div><div class="cf-look"></div><div class="cf-bar"><button class="cf-play" aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor"/></svg></button><input class="cf-seek" type="range" min="0" step="0.01" aria-label="Position"><span class="cf-time"></span><button class="cf-mute" aria-label="Sound"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor"/></svg></button></div></div>';
+    '<div class="cf"><canvas></canvas><div class="cf-busy" role="status"></div><div class="cf-look"></div><div class="cf-bar"><button class="cf-play" aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor"/></svg></button><input class="cf-seek" type="range" min="0" step="0.01" aria-label="Position"><span class="cf-time"></span><button class="cf-fine" aria-pressed="false">Film quality</button><button class="cf-mute" aria-label="Sound"><svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor"/></svg></button></div></div>';
   const $ = (s) => root.querySelector(s);
   const cv = $('canvas'),
     seek = $('.cf-seek'),
@@ -468,6 +562,7 @@ export function filmView(root, film, o = {}) {
         ? 'M3 9v6h4l5 5V4L7 9zM16 9l5 6M21 9l-5 6l1 1l5-6zM16 9l1-1 5 6-1 1z'
         : 'M3 9v6h4l5 5V4L7 9zM15 8.5v7a4 4 0 0 0 0-7zM15 4v2.2a6 6 0 0 1 0 11.6V20a8.2 8.2 0 0 0 0-16z',
     );
+  let cur = null;
   const p = new FilmPlayer(cv, (s) => {
     if ('busy' in s) {
       busy.textContent = s.busy || '';
@@ -482,12 +577,16 @@ export function filmView(root, film, o = {}) {
           ? `Film quality ${Math.min(100, Math.round((s.n / s.max) * 100))}%`
           : '';
     }
+    $('.cf-fine').setAttribute('aria-pressed', cur?.fineOn ?? false);
     if ('playing' in s) {
+      if (s.playing) p.fineOn = false;
       icon(s.playing);
       $('.cf-play').setAttribute('aria-label', s.playing ? 'Pause' : 'Play');
     }
     o.on?.(s);
   });
+  cur = p;
+  $('.cf-fine').onclick = () => p.fineLook(!p.fineOn);
   icon(false);
   vol();
   const set = async (f) => {
@@ -504,8 +603,11 @@ export function filmView(root, film, o = {}) {
     }
     try {
       await p.load(f);
-      if (o.autoplay && !p.playing) p.play(true);
+      // On a weak graphics chip nothing moves until somebody asks for it.
+      if (o.play) p.play();
+      else if (o.autoplay && !p.playing && !p.weak) p.play(true);
       else if (p.playing) p.stopSound();
+      o.play = false;
     } catch (e) {
       busy.hidden = false;
       busy.textContent = e.message;
@@ -537,4 +639,4 @@ export function filmView(root, film, o = {}) {
   };
 }
 export const FILM_CSS =
-  '.cf{position:relative;background:#0c0b0f;color:#fff;border-radius:inherit;overflow:hidden}.cf canvas{display:block;width:100%;max-height:78vh;object-fit:contain;cursor:grab}.cf canvas:active{cursor:grabbing}.cf-busy{position:absolute;inset:0 0 56px;display:grid;place-items:center;text-align:center;padding:24px;background:#0c0b0fcc;white-space:pre-wrap;overflow:auto}.cf-busy[hidden]{display:none}.cf-look{position:absolute;left:12px;top:12px;padding:3px 10px;border-radius:99px;background:#0009;font-size:13px;pointer-events:none}.cf-look:empty{display:none}.cf-bar{display:flex;align-items:center;gap:8px;padding:6px 10px}.cf-bar button{width:44px;height:44px;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;border-radius:50%}.cf-bar button:hover{background:#ffffff1f}.cf-bar button[hidden]{display:none}.cf-seek{flex:1;min-width:0;accent-color:#e2334c;height:44px}.cf-time{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right}';
+  '.cf{position:relative;background:#0c0b0f;color:#fff;border-radius:inherit;overflow:hidden}.cf canvas{display:block;width:100%;max-height:78vh;object-fit:contain;cursor:grab}.cf canvas:active{cursor:grabbing}.cf-busy{position:absolute;inset:0 0 56px;display:grid;place-items:center;text-align:center;padding:24px;background:#0c0b0fcc;white-space:pre-wrap;overflow:auto}.cf-busy[hidden]{display:none}.cf-look{position:absolute;left:12px;top:12px;padding:3px 10px;border-radius:99px;background:#0009;font-size:13px;pointer-events:none}.cf-look:empty{display:none}.cf-bar{display:flex;align-items:center;gap:8px;padding:6px 10px}.cf-bar button{width:44px;height:44px;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;border-radius:50%}.cf-bar button:hover{background:#ffffff1f}.cf-bar button[hidden]{display:none}.cf-bar .cf-fine{width:auto;padding:0 12px;border-radius:99px;font:600 14px/1 inherit;font-family:inherit;white-space:nowrap}.cf-bar .cf-fine[aria-pressed=true]{background:#f0b429;color:#33090f}.cf-seek{flex:1;min-width:0;accent-color:#e2334c;height:44px}.cf-time{font-variant-numeric:tabular-nums;min-width:4ch;text-align:right}';

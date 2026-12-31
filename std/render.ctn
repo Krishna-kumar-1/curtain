@@ -21,12 +21,19 @@ fn __march(o: vec3, d: vec3, t: f32, start: f32, side: f32 = 1) -> f32 {
   }
   if s < FAR * 0.5 { s } else { -1.0 }
 }
+// Zero, but a graphics driver can't know that. Loops that start here stay loops; otherwise the driver
+// writes out `world` again for every turn, and preparing a film takes many times longer.
+fn __zero(t: f32) -> i32 = min(i32(t), 0)
 fn __normal(p: vec3, t: f32, e: f32) -> vec3 {
-  let a = vec3(1, -1, -1)
-  let b = vec3(-1, -1, 1)
-  let c = vec3(-1, 1, -1)
-  let d = vec3(1, 1, 1)
-  normalize(a * world(p + a * e, t).d + b * world(p + b * e, t).d + c * world(p + c * e, t).d + d * world(p + d * e, t).d)
+  var n = vec3(0)
+  let z = __zero(t)
+  for i in z..z + 4 {
+    let y = if i < 2 { -1.0 } else { 1.0 }
+    let k = if (i & 1) == 0 { -1.0 } else { 1.0 }
+    let a = vec3(y * k, y, k)
+    n += a * world(p + a * e, t).d
+  }
+  normalize(n)
 }
 // At the very edge of a round shape the measured normal can point away from us; turn it back.
 fn __toward(n: vec3, d: vec3) -> vec3 { let k = dot(n, d)
@@ -126,11 +133,11 @@ fn __mist(o: vec3, d: vec3, s: f32, t: f32, steps: i32, jitter: f32) -> vec4 {
 fn __shadow(p: vec3, d: vec3, t: f32, far: f32, soft: f32) -> f32 {
   var k = 1.0
   var s = 0.02
-  for _ in 0..48 {
+  for _ in 0..24 {
     let h = world(p + d * s, t).d
     if h < 0.0005 { return 0.0 }
     k = min(k, h / (s * soft))
-    s += clamp(h, 0.02, 0.6)
+    s += clamp(h, 0.03 + s * 0.04, 1.2)
     if s > far { break }
   }
   let u = clamp(k, 0.0, 1.0)
@@ -139,7 +146,8 @@ fn __shadow(p: vec3, d: vec3, t: f32, far: f32, soft: f32) -> f32 {
 fn __open(p: vec3, n: vec3, t: f32) -> f32 {
   var o = 0.0
   var w = 1.0
-  for i in 0..4 { let h = 0.03 + 0.14 * f32(i)
+  let z = __zero(t)
+  for i in z..z + 4 { let h = 0.03 + 0.14 * f32(i)
     o += (h - world(p + n * h, t).d) * w
     w *= 0.7 }
   clamp(1.0 - 1.5 * o, 0.0, 1.0)
@@ -157,41 +165,69 @@ fn __sky_on(n: vec3, t: f32) -> vec3 {
     c += sky(normalize(n * 0.62 + (u * cos(a) + v * sin(a)) * 0.78), t) * 0.15 }
   c
 }
-fn __shade(o: vec3, d: vec3, s: f32, t: f32) -> vec3 {
-  let p = o + d * s
-  let n = __normal(p, t, 0.0005 * s + 0.0003)
-  let m = world(p, t).mat
+fn __shade(p: vec3, n: vec3, m: Mat, d: vec3, s: f32, t: f32) -> vec3 {
   let l = sun(t)
-  let ld = normalize(l.dir)
   let q = p + n * (0.002 + 0.0006 * s)
   let soft = m.with(rough: max(m.rough, 0.08), coat: m.coat * 0.5)
   var c = m.color * m.glow
-  if dot(n, ld) > 0.0 && max_of(l.color) > 0.0 { c += min(__bsdf(soft, n, -d, ld, 0.5, 0.0).xyz, 20.0) * l.color * __shadow(q, ld, t, 20.0, max(l.soft, 0.01) * 2.0) }
+  let ls = lamps(t)
+  // Four lamps, then the sun.
+  let z = __zero(t)
+  for i in z..z + 5 {
+    let lp = __lamp(ls, i)
+    let sunny = i == 4
+    let v = if sunny { l.dir } else { lp.at - p }
+    let light = if sunny { l.color } else { lp.color }
+    if max_of(light) > 0.0 && dot(n, v) > 0.0 {
+      let r = length(v)
+      let add = min(__bsdf(soft, n, -d, v / r, 0.5, 0.0).xyz, 20.0) * light / (if sunny { 1.0 } else { max(r * r, 0.01) })
+      c += if max_of(add) < 0.03 { add * 0.7 } else {
+        add * __shadow(q, v / r, t, if sunny { 20.0 } else { r - lp.size * 1.5 }, if sunny { max(l.soft, 0.01) * 2.0 } else { 0.12 })
+      }
+    }
+  }
+  if m.metal >= 1.0 || m.clear >= 1.0 { return c }
+  c + m.color * ((1.0 - m.metal) * (1.0 - m.clear) * (1.0 + m.fuzz * 0.4) * __open(p, n, t)) * __sky_on(n, t)
+}
+// What a mirror or a piece of glass shows. Nobody looks closely, so this skips shadows and small steps.
+fn __glimpse(o: vec3, d: vec3, t: f32, mirror: bool) -> vec3 {
+  var s = 0.015
+  var found = false
+  for _ in 0..44 {
+    let h = world(o + d * s, t).d
+    if h < 0.003 + 0.002 * s { found = true
+      break }
+    s += h * 1.1
+    if s > 40.0 { break }
+  }
+  if !found { return if mirror { sky(d, t) } else { backdrop(d, t) } }
+  let p = o + d * s
+  let n = __normal(p, t, 0.002 * s + 0.001)
+  let m = world(p, t).mat
+  let body = m.color * mix(1.0 - m.clear, 0.6, m.metal)
+  var c = m.color * m.glow + body * (sky(n, t) * 0.6 + sky(vec3(0, 1, 0), t) * 0.25)
+  let l = sun(t)
+  c += body * l.color * (max(dot(n, normalize(l.dir)), 0.0) * 0.2)
   let ls = lamps(t)
   for i in 0..4 {
     let lp = __lamp(ls, i)
-    if __is_on(lp) {
-      let v = lp.at - p
-      let r = length(v)
-      if dot(n, v) > 0.0 { c += min(__bsdf(soft, n, -d, v / r, 0.5, 0.0).xyz, 20.0) * lp.color / max(r * r, 0.01) * __shadow(q, v / r, t, r - lp.size * 1.5, 0.12) }
-    }
+    if __is_on(lp) { let v = lp.at - p
+      let r2 = max(dot(v, v), 0.05)
+      c += body * lp.color * (max(dot(n, v), 0.0) * 0.25 / (r2 * sqrt(r2))) }
   }
-  c + m.color * ((1.0 - m.metal) * (1.0 - m.clear) * (1.0 + m.fuzz * 0.4) * __open(p, n, t)) * __sky_on(n, t)
+  c
 }
-// Look through one piece of glass: in, out, and whatever is behind.
-fn __behind(o: vec3, d: vec3, n: vec3, m: Mat, t: f32) -> vec3 {
+// Through one piece of glass: where the light comes out, which way it goes, and how much of it is left.
+struct __Out { o: vec3, d: vec3, c: vec3 }
+fn __through(o: vec3, d: vec3, n: vec3, m: Mat, t: f32) -> __Out {
   let a = refract(d, n, 1.0 / m.bend)
   let q = o - n * 0.004
-  let s = __march(q, a, t, 0.004, -1.0)
-  if s < 0.0 { return sky(a, t) }
+  let s = max(__march(q, a, t, 0.004, -1.0), 0.0)
   let p = q + a * s
   let k = -__normal(p, t, 0.0008)
   var b = refract(a, k, m.bend)
   if dot(b, b) < 0.5 { b = reflect(a, k) }
-  let e = p - k * 0.005
-  let s2 = __march(e, b, t, 0.01)
-  let c = if s2 < 0.0 { backdrop(b, t) } else { __shade(e, b, s2, t) }
-  c * exp(log(max(m.color, 0.001)) * s)
+  __Out(p - k * 0.005, b, exp(log(max(m.color, 0.001)) * s))
 }
 fn log(v: vec3) -> vec3 = vec3(log(v.x), log(v.y), log(v.z))
 fn __quick(o: vec3, d: vec3, t: f32, jitter: f32) -> vec3 {
@@ -201,7 +237,7 @@ fn __quick(o: vec3, d: vec3, t: f32, jitter: f32) -> vec3 {
     let p = o + d * s
     let n = __normal(p, t, 0.0005 * s + 0.0003)
     let m = world(p, t).mat
-    c = __shade(o, d, s, t)
+    c = __shade(p, n, m, d, s, t)
     let nv = max(-dot(n, d), 0.0)
     let gloss = (1.0 - m.rough) * (1.0 - m.rough)
     let f0 = mix(vec3(0.04), m.color, m.metal)
@@ -209,13 +245,21 @@ fn __quick(o: vec3, d: vec3, t: f32, jitter: f32) -> vec3 {
     let f = f0 + (max(vec3(1.0 - m.rough), f0) - f0) * (k * k * k * k * k)
     let r = reflect(d, n)
     let q = p + n * (0.003 + 0.001 * s)
-    if gloss > 0.04 || m.metal > 0.3 || m.coat > 0.1 {
-      let s2 = __march(q, r, t, 0.02)
-      let seen = if s2 < 0.0 { sky(r, t) } else { __shade(q, r, s2, t) }
-      let blur = mix(__sky_on(r, t), seen, mix(gloss, 1.0, 0.35))
-      c += blur * mix(f * mix(gloss, 1.0, m.metal), vec3(1), m.coat * (0.04 + 0.5 * k * k * k * k * k))
-    } else { c += sky(r, t) * f * 0.25 }
-    if m.clear > 0.0 { c += __behind(p, d, n, m, t) * m.clear * (1.0 - f) }
+    let shiny = gloss > 0.04 || m.metal > 0.3 || m.coat > 0.1
+    let show = mix(f * mix(gloss, 1.0, m.metal), vec3(1), m.coat * (0.04 + 0.5 * k * k * k * k * k))
+    if !shiny { c += sky(r, t) * f * 0.25 }
+    // First the mirror image, then what is behind the glass.
+    let z = __zero(t)
+    for i in z..z + 2 {
+      let mirror = i == 0
+      if if mirror { shiny } else { m.clear > 0.0 } {
+        var ray = __Out(q, r, vec3(1))
+        if !mirror { ray = __through(p, d, n, m, t) }
+        var seen = __glimpse(ray.o, ray.d, t, mirror) * ray.c
+        if mirror && m.rough >= 0.12 { seen = mix(__sky_on(r, t), seen, mix(gloss, 1.0, 0.35)) }
+        c += seen * (if mirror { show } else { m.clear * (1.0 - f) })
+      }
+    }
     c = __haze(c, d, s, t)
   }
   if __has("mist") { let g = __mist(o, d, s, t, 36, jitter)

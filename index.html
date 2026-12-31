@@ -22,18 +22,21 @@
     <a href="https://github.com/Krishna-kumar-1/curtain">GitHub</a>
   </nav>
   <div class="stage3d" id="top">
+    <picture><source media="(max-width:640px)" srcset="site/img/premiere-tall.webp"><img src="site/img/premiere.webp" alt="Golden 3D letters on a stage with red velvet curtains"></picture>
+    <video id="reel" muted loop playsinline preload="none" aria-hidden="true"></video>
     <canvas id="show" aria-label="A red velvet curtain opens on golden letters"></canvas>
+    <button class="turn" id="turn">Look around in 3D</button>
     <button class="hold" id="hold" aria-label="Pause" hidden><svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
   </div>
   <div class="wrap bill">
     <form id="namef">
       <label for="name">Put your name on the stage</label>
       <div class="line"><input id="name" maxlength="16" autocomplete="off" placeholder="Krishna or कृष्णा"><button class="btn go">Raise the curtain</button></div>
-      <p id="namen" role="status">English or Hindi. Drag the stage to look around.</p>
+      <p id="namen" role="status">English or Hindi. Then drag the stage to look around.</p>
     </form>
     <div>
       <h1>A small language for programs, apps and 3D films</h1>
-      <p>The stage above is not a video. It is <a href="#try=premiere"><span id="lines">about 70</span> lines of Curtain</a>, compiled in this page and drawn live by your graphics card.</p>
+      <p>Type a name, and <a href="#try=premiere"><span id="lines">about 70</span> lines of Curtain</a> are compiled in this page and drawn live by your graphics card.</p>
     </div>
   </div>
 </header>

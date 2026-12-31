@@ -55,6 +55,7 @@ const src = $('src'),
   stage = $('stage'),
   under = $('under'),
   state = $('state');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const css = document.createElement('style');
 css.textContent = FILM_CSS + APP_CSS;
 document.head.append(css);
@@ -224,7 +225,7 @@ src.addEventListener('input', () => {
   paint();
   keep();
   clearTimeout(timer);
-  timer = setTimeout(live, 280);
+  timer = setTimeout(live, view?.kind === 'film' ? 650 : 280);
 });
 document.addEventListener('selectionchange', () => {
   if (document.activeElement === src && last?.ck && !last.errors) {
@@ -315,6 +316,7 @@ function live() {
   }
   who();
   if (r.kind === 'film' && view?.kind === 'film') view.set(film(r));
+  else if (r.kind === 'film' && view?.kind === 'picture' && src.value !== EXAMPLES[pick]) showFilm(r);
   return r;
 }
 // Which other parts depend on the thing under the cursor?
@@ -365,8 +367,58 @@ const reset = () => {
   stage.replaceChildren();
   under.textContent = '';
 };
+// Let the page show what it has before something long starts.
+const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+const PICTURES = new Set(['premiere', 'namaste', 'jewels', 'donut', 'opening_night']);
+// Once somebody has played a film and it ran well, the next ones start by themselves.
+let quick = false;
+// An untouched example is a picture until somebody presses play, so that the page stays light.
+function showPicture() {
+  reset();
+  last = null;
+  const b = mk('button', 'picture');
+  const i = document.createElement('img');
+  i.src = new URL(`img/${pick}.webp`, import.meta.url).href;
+  i.alt = '';
+  i.width = 1280;
+  i.height = 720;
+  b.append(i, mk('span', '', 'Play in 3D'));
+  b.onclick = () => run(true);
+  stage.append(b);
+  view = { kind: 'picture' };
+  $('save').hidden = false;
+  $('test').hidden = true;
+  info.replaceChildren();
+  paint();
+  state.textContent = 'Ready to play';
+  under.textContent = 'Press play, or change the code, and your graphics card draws this film live.';
+}
+function showFilm(r, play) {
+  reset();
+  view = {
+    kind: 'film',
+    ...filmView(stage, film(r), {
+      play,
+      autoplay: !calm,
+      on: (s) => {
+        if (s.loaded) quick = !view.player.weak;
+        if (s.tooSlow)
+          under.textContent =
+            "This device's graphics chip can't keep up with this film, so it stopped at a still picture. Drag still turns it.";
+        else if (s.live)
+          under.textContent = 'Drag to look around. Press Film quality for real light and reflections.';
+        else if (s.max)
+          under.textContent =
+            s.n < s.max
+              ? `Film quality: ${s.n} of ${s.max} light paths per pixel`
+              : 'Finished at film quality.';
+      },
+    }),
+  };
+}
 function run(byHand, tests) {
   clearTimeout(timer);
+  if (!byHand && !tests && !quick && PICTURES.has(pick) && src.value === EXAMPLES[pick]) return showPicture();
   const r = live();
   if (!r || r.errors) {
     if (byHand && !stage.childNodes.length) under.textContent = 'Fix the marked mistakes first.';
@@ -375,26 +427,8 @@ function run(byHand, tests) {
   $('save').hidden = !!tests;
   if (r.kind === 'film' && !tests) {
     if (view?.kind === 'film') {
-      view.set(film(r));
       if (byHand) view.player.play();
-      return;
-    }
-    reset();
-    view = {
-      kind: 'film',
-      ...filmView(stage, film(r), {
-        autoplay: !matchMedia('(prefers-reduced-motion: reduce)').matches,
-        on: (s) => {
-          if (s.live)
-            under.textContent = 'Drag to look around. Pause to let the light settle into film quality.';
-          else if (s.max)
-            under.textContent =
-              s.n < s.max
-                ? `Film quality: ${s.n} of ${s.max} light paths per pixel`
-                : 'Finished at film quality.';
-        },
-      }),
-    };
+    } else showFilm(r, byHand);
     return;
   }
   reset();
@@ -556,7 +590,7 @@ $('save').onclick = async () => {
       ),
     );
     const o = webPage(FILE, src.value, load, (p) => files[p]);
-    const filename = `${(last.info?.title || pick).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'curtain'}.html`;
+    const filename = `${(last?.info?.title || pick).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'curtain'}.html`;
     const data = new Blob([o.html], { type: 'text/html' });
     if (downloads) await downloads.save({ filename, data });
     else {
@@ -682,7 +716,6 @@ BENCH.tests.forEach((b, k) => {
 });
 
 // ---- the stage at the top ----
-const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const show = $('show');
 const icon = (on) => {
   $('hold').setAttribute('aria-label', on ? 'Pause' : 'Play');
@@ -690,32 +723,78 @@ const icon = (on) => {
     .querySelector('path')
     .setAttribute('d', on ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M7 4l13 8-13 8z');
 };
-const star = new FilmPlayer(show, (s) => {
-  if (s.loaded) {
-    show.classList.add('on');
-    if (calm) icon(false);
-    $('hold').hidden = false;
+// The page opens with a small recording, which any device can play. The graphics card only
+// starts when somebody writes a name or wants to look around.
+const reel = $('reel');
+let star = null,
+  inView = true;
+const still = calm || navigator.connection?.saveData;
+const reelPlay = (on) => {
+  if (on) {
+    // Phones get an upright recording, so that the letters fit.
+    const tall = matchMedia('(max-width:640px)').matches;
+    reel.src ||= new URL(tall ? 'img/premiere-tall.mp4' : 'img/premiere.mp4', import.meta.url).href;
+    reel.play().then(
+      () => icon(true),
+      () => icon(false),
+    );
+  } else {
+    reel.pause();
+    icon(false);
   }
-  if ('playing' in s) {
-    $('hold').setAttribute('aria-label', s.playing ? 'Pause' : 'Play');
-    icon(s.playing);
-  }
-});
-star.fill = true;
+};
+$('hold').hidden = false;
+icon(false);
+$('hold').onclick = () => {
+  if (star?.film) star.playing ? star.pause() : star.play(true);
+  else reelPlay(reel.paused);
+};
+let wasOn = !still;
+new IntersectionObserver((x) => {
+  inView = x[x.length - 1].isIntersecting;
+  star?.visible(inView);
+  if (star?.film) return;
+  if (!inView) {
+    wasOn = !reel.paused;
+    reel.pause();
+  } else if (wasOn) reelPlay(true);
+}).observe(show.parentElement);
 const frame_ = () => {
+  if (!star) return;
   const r = show.getBoundingClientRect();
-  star.look[2] = Math.log(Math.max(1, 1.42 / (r.width / r.height)));
+  star.zoom = Math.log(Math.max(1, 1.42 / (r.width / r.height)));
+  star.look[2] = star.zoom;
   star.kick();
 };
 new ResizeObserver(frame_).observe(show);
-new IntersectionObserver((x) => star.visible(x[x.length - 1].isIntersecting)).observe(show);
-dragLook(show, star, () => (star.playing ? star.pause() : star.play(true)));
-$('hold').onclick = () => (star.playing ? star.pause() : star.play(true));
-async function raise(name) {
+function getStar() {
+  if (star) return star;
+  star = new FilmPlayer(show, (s) => {
+    if (s.loaded) {
+      show.classList.add('on');
+      reel.pause();
+    }
+    if ('playing' in s) icon(s.playing);
+    // Stop once the curtain is open: the name stays on stage and the device can rest.
+    if (s.live && star.once && star.t > 5.2) {
+      star.once = false;
+      star.pause();
+    }
+  });
+  star.fill = true;
+  star.turn = 0.5; // further round, and the side curtains hide the name
+  frame_();
+  dragLook(show, star, () => (star.playing ? star.pause() : star.play(true)));
+  return star;
+}
+async function raise(name, open) {
   const note = (t) => ($('namen').textContent = t);
-  if (!star.ok) return note('This device has no WebGL2 graphics, so the stage shows a picture instead.');
+  const p = getStar();
+  if (!p.ok) return note("This device has no WebGL2 graphics, so the stage can't be drawn live here.");
   try {
+    note('Getting the stage ready');
     await getShaper();
+    await painted();
     const word = (name || 'Curtain').replace(/[\\"{}]/g, '');
     const code = EXAMPLES.premiere.replace('letters("Curtain")', `letters("${word}")`);
     const t0 = performance.now();
@@ -727,17 +806,26 @@ async function raise(name) {
           : r.errors[0].message,
       );
     const ms = performance.now() - t0;
-    await star.load({ info: r.info, shaders: r.shaders });
-    star.t = calm ? 5 : name ? 0.3 : 0;
-    star.reset();
-    if (!calm) star.play(true);
-    else star.kick();
-    if (name) note(`Compiled in ${ms.toFixed(0)} ms. Drag the stage to look around.`);
+    await p.load({ info: r.info, shaders: r.shaders });
+    p.seen = inView;
+    p.t = open || calm ? 5.2 : 0.3;
+    p.look = [0, 0, p.zoom || 0];
+    p.once = true;
+    p.reset();
+    if (open || calm) p.kick();
+    else p.play(true);
+    $('turn').hidden = true;
+    note(
+      open
+        ? 'Drag the stage to look around.'
+        : `Compiled in ${ms.toFixed(0)} ms. Drag the stage to look around.`,
+    );
   } catch (e) {
     console.error(e);
-    note("The live stage couldn't start here, so you see a picture instead.");
+    note("The live stage couldn't start on this device.");
   }
 }
+$('turn').onclick = () => raise($('name').value.trim(), true);
 $('namef').onsubmit = (e) => {
   e.preventDefault();
   const n = $('name').value.trim();
@@ -791,8 +879,10 @@ const begin = async (d = {}) => {
   near.observe($('stage'));
   if (l) $('try').scrollIntoView();
   const name = new URLSearchParams(location.search).get('name')?.slice(0, 16);
-  if (name) $('name').value = name;
-  raise(name);
+  if (name) {
+    $('name').value = name;
+    raise(name);
+  }
 };
 addEventListener('hashchange', async () => {
   const l = await fromLink();

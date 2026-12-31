@@ -58,7 +58,7 @@ fn drapes(p: vec3, t: f32) -> Surf {
   let deep = mix(0.13, 0.24, o)
   let sway = sin(t / 10.0 * TAU * 3.0 + p.y * 1.3) * 0.03 * (1.0 - p.y / 6.0)
   let fold = sin(u * 58.0 + sin(p.y * 0.8 + x) * 0.25) * deep + sin(u * 25.0 + 1.0) * 0.06 + sway
-  let cloth = max(abs(p.z - 1.7 - fold) - 0.03, from - x) * mix(0.42, 0.26, o)
+  let cloth = max(abs(p.z - 1.7 - fold) - 0.03, from - x) * mix(0.42, 0.18, o)
   let hem = smoothstep(0.02, 0.0, abs(p.y - 0.42) - 0.09)
   let red = velvet(vec3(0.42, 0.010, 0.030))
   Surf(cloth, blend(red, gold(0.35), hem))
